@@ -2,13 +2,13 @@
 chcp 65001 >nul
 setlocal
 
-title RouteMap Studio v2.1
+title RouteMap Studio v2.2
 set "APP_DIR=%~dp0route-map-studio"
 set "PORT=5174"
 set "URL=http://localhost:%PORT%/"
 
 echo ==============================================
-echo   RouteMap Studio v2.1 - Travel Map Studio
+echo   RouteMap Studio v2.2 - Travel Map Studio
 echo ==============================================
 echo.
 

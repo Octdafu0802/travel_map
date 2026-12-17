@@ -8,7 +8,7 @@ URL="http://localhost:$PORT/"
 
 clear
 echo "=============================================="
-echo "  RouteMap Studio v2.1 · 有机旅行路线图工坊"
+echo "  RouteMap Studio v2.2 · 有机旅行路线图工坊"
 echo "=============================================="
 echo ""
 

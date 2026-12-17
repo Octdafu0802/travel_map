@@ -4,7 +4,7 @@ export const DEFAULT_HUD: MapHudConfig = {
   showPosterHud: true,
   corner: 'bottom-left',
   language: 'zh',
-  subtitle: '3 DAYS · TRANSIT & WALKING',
+  subtitle: '',
   dateRange: '',
   showStats: true,
   showLegend: true,
@@ -64,6 +64,26 @@ export function directionToOffset(
     case 'bottom-left':
       return { offset: [-dx * 0.85, dy * 0.95], anchor: 'end' };
   }
+}
+
+/**
+ * Clean blank project opened on startup or when clicking "新建"
+ */
+export function createBlankProject(): ProjectData {
+  return {
+    version: 2,
+    title: '未命名旅行路线',
+    viewport: {
+      center: [114.5, 29.0],
+      zoom: 4.1,
+    },
+    style: {
+      ...DEFAULT_STYLE,
+      hud: { ...DEFAULT_HUD },
+    },
+    nodes: [],
+    routes: [],
+  };
 }
 
 /**
@@ -243,71 +263,6 @@ export function createHongKongSample(): ProjectData {
         viaPoints: [],
         rawCoords: [],
       },
-    ],
-  };
-}
-
-/**
- * Hokuriku / Kansai / Chubu Sample upgraded with Day 1-5 itinerary & stats
- */
-export function createHokurikuSample(): ProjectData {
-  return {
-    version: 2,
-    title: '北陆 · 关西中部旅行路线',
-    viewport: {
-      center: [136.35, 35.68],
-      zoom: 6.7,
-    },
-    style: {
-      ...DEFAULT_STYLE,
-      fontFamily: 'Irohamaru',
-      smoothness: 0.72,
-      hud: {
-        ...DEFAULT_HUD,
-        showPosterHud: true,
-        corner: 'top-left',
-        language: 'zh',
-        subtitle: 'HOKURIKU & CHUBU · JAPAN',
-        dateRange: 'Day 1 — Day 6',
-        showStats: true,
-        showLegend: false,
-        showRouteDistances: false,
-        differentiateModes: false,
-        colorByDay: false,
-      },
-    },
-    nodes: [
-      { id: 'kix', name: '関西空港', lng: 135.244, lat: 34.432, tier: 'minor', day: 1, labelOffset: [-10, -10], labelAnchor: 'end' },
-      { id: 'osaka', name: '大阪', lng: 135.5023, lat: 34.6937, tier: 'major', day: 1, labelOffset: [13, 2], labelAnchor: 'start' },
-      { id: 'tsuruga', name: '敦賀', lng: 136.0706, lat: 35.6452, tier: 'minor', day: 2, labelOffset: [-12, 2], labelAnchor: 'end' },
-      { id: 'kanazawa', name: '金沢', lng: 136.6562, lat: 36.5613, tier: 'major', day: 2, labelOffset: [13, 2], labelAnchor: 'start' },
-      { id: 'takaoka', name: '高岡', lng: 137.0257, lat: 36.7541, tier: 'minor', day: 3, labelOffset: [-9, -11], labelAnchor: 'end' },
-      { id: 'amaharashi', name: '雨晴', lng: 137.0419, lat: 36.8152, tier: 'minor', day: 3, labelOffset: [11, 2], labelAnchor: 'start' },
-      { id: 'toyama', name: '富山', lng: 137.2137, lat: 36.6959, tier: 'major', day: 3, labelOffset: [13, 2], labelAnchor: 'start' },
-      { id: 'shogawa', name: '庄川', lng: 136.999, lat: 36.525, tier: 'minor', day: 3, labelOffset: [10, 4], labelAnchor: 'start' },
-      { id: 'shirakawa', name: '白川', lng: 136.9062, lat: 36.2577, tier: 'minor', day: 5, labelOffset: [-11, 2], labelAnchor: 'end' },
-      { id: 'takasu', name: '高鷲', lng: 136.8855, lat: 35.9325, tier: 'minor', day: 5, labelOffset: [-11, 2], labelAnchor: 'end' },
-      { id: 'takayama', name: '高山', lng: 137.2522, lat: 36.1461, tier: 'major', day: 4, labelOffset: [0, 22], labelAnchor: 'middle' },
-      { id: 'fukuji', name: '福地温泉', lng: 137.542, lat: 36.2248, tier: 'minor', day: 4, labelOffset: [9, 13], labelAnchor: 'start' },
-      { id: 'kamikochi', name: '上高地', lng: 137.6382, lat: 36.2481, tier: 'minor', day: 4, labelOffset: [11, -3], labelAnchor: 'start' },
-      { id: 'nagoya', name: '名古屋', lng: 136.9066, lat: 35.1815, tier: 'major', day: 6, labelOffset: [13, 2], labelAnchor: 'start' },
-      { id: 'ngo', name: '中部空港', lng: 136.8053, lat: 34.8584, tier: 'minor', day: 6, labelOffset: [11, 2], labelAnchor: 'start' },
-    ],
-    routes: [
-      { id: 'r-kix-osa', fromId: 'kix', toId: 'osaka', mode: 'road', day: 1, viaPoints: [], rawCoords: [] },
-      { id: 'r-osa-tsu', fromId: 'osaka', toId: 'tsuruga', mode: 'road', day: 2, viaPoints: [], rawCoords: [] },
-      { id: 'r-tsu-kan', fromId: 'tsuruga', toId: 'kanazawa', mode: 'road', day: 2, viaPoints: [], rawCoords: [] },
-      { id: 'r-kan-tak', fromId: 'kanazawa', toId: 'takaoka', mode: 'road', day: 3, viaPoints: [], rawCoords: [] },
-      { id: 'r-tak-ama', fromId: 'takaoka', toId: 'amaharashi', mode: 'road', day: 3, viaPoints: [], rawCoords: [] },
-      { id: 'r-tak-toy', fromId: 'takaoka', toId: 'toyama', mode: 'road', day: 3, viaPoints: [], rawCoords: [] },
-      { id: 'r-toy-sho', fromId: 'toyama', toId: 'shogawa', mode: 'road', day: 3, viaPoints: [], rawCoords: [] },
-      { id: 'r-toy-tky', fromId: 'toyama', toId: 'takayama', mode: 'road', day: 4, viaPoints: [], rawCoords: [] },
-      { id: 'r-tky-fuk', fromId: 'takayama', toId: 'fukuji', mode: 'road', day: 4, viaPoints: [], rawCoords: [] },
-      { id: 'r-fuk-kam', fromId: 'fukuji', toId: 'kamikochi', mode: 'road', day: 4, viaPoints: [], rawCoords: [] },
-      { id: 'r-tky-shi', fromId: 'takayama', toId: 'shirakawa', mode: 'road', day: 5, viaPoints: [], rawCoords: [] },
-      { id: 'r-shi-tks', fromId: 'shirakawa', toId: 'takasu', mode: 'road', day: 5, viaPoints: [], rawCoords: [] },
-      { id: 'r-tks-nag', fromId: 'takasu', toId: 'nagoya', mode: 'road', day: 6, viaPoints: [], rawCoords: [] },
-      { id: 'r-nag-ngo', fromId: 'nagoya', toId: 'ngo', mode: 'road', day: 6, viaPoints: [], rawCoords: [] },
     ],
   };
 }

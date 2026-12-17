@@ -148,7 +148,7 @@ async function createMainWindow() {
     minWidth: 1120,
     minHeight: 720,
     backgroundColor: '#0b0b0d',
-    title: 'RouteMap Studio v2.1',
+    title: 'RouteMap Studio v2.2',
     autoHideMenuBar: process.platform !== 'darwin',
     webPreferences: {
       contextIsolation: true,

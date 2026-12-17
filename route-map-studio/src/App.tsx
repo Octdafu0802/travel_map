@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type maplibregl from 'maplibre-gl';
 import type {
+  BasemapProvider,
   LngLat,
   MapHudConfig,
   MapNode,
@@ -10,48 +11,76 @@ import type {
   SearchResult,
   StyleConfig,
   ToolMode,
+  TransitOption,
+  TransitPreference,
 } from './types';
 import {
+  createBlankProject,
   createHongKongSample,
-  createHokurikuSample,
   DEFAULT_HUD,
   DEFAULT_STYLE,
 } from './presets/samples';
-import { fetchMultiModalRoute } from './engine/routing';
+import { fetchMultiModalRoute, fetchTransitCandidateOptions } from './engine/routing';
 import { reverseGeocode } from './engine/geocoding';
+import { sortNodesByDay, sortRoutesByDay } from './engine/distance';
 import { exportHighResPng, exportLayeredSvg, type CropRect } from './engine/exporter';
 import { TopBar } from './components/TopBar';
 import { LeftSidebar } from './components/LeftSidebar';
 import { MapCanvas } from './components/MapCanvas';
 import { RightPanel } from './components/RightPanel';
 
-const STORAGE_KEY = 'routemap-studio-v2-project';
+const LEGACY_STORAGE_KEY = 'routemap-studio-v2-project';
+const SETTINGS_STORAGE_KEY = 'routemap-studio-v2-settings';
 
 function uid(prefix: string): string {
   return `${prefix}-${Math.random().toString(36).slice(2, 9)}`;
 }
 
-function loadInitialProject(): ProjectData {
+function loadSavedBasemapSettings(): {
+  basemapProvider: BasemapProvider;
+  mapboxToken: string;
+} {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
     if (raw) {
-      const parsed = JSON.parse(raw) as ProjectData;
-      if (parsed && Array.isArray(parsed.nodes)) {
+      const parsed = JSON.parse(raw);
+      return {
+        basemapProvider: parsed?.basemapProvider === 'mapbox' ? 'mapbox' : 'openfreemap',
+        mapboxToken: typeof parsed?.mapboxToken === 'string' ? parsed.mapboxToken : '',
+      };
+    }
+    // Migrate Mapbox settings from v2.1 storage if present
+    const legacyRaw = localStorage.getItem(LEGACY_STORAGE_KEY);
+    if (legacyRaw) {
+      const legacy = JSON.parse(legacyRaw);
+      if (legacy?.style?.mapboxToken || legacy?.style?.basemapProvider) {
         return {
-          ...parsed,
-          version: 2,
-          style: {
-            ...DEFAULT_STYLE,
-            ...parsed.style,
-            hud: { ...DEFAULT_HUD, ...(parsed.style?.hud ?? {}) },
-          },
+          basemapProvider: legacy.style.basemapProvider === 'mapbox' ? 'mapbox' : 'openfreemap',
+          mapboxToken: typeof legacy.style.mapboxToken === 'string' ? legacy.style.mapboxToken : '',
         };
       }
     }
   } catch {
     // ignore corrupt storage
   }
-  return createHongKongSample();
+  return { basemapProvider: 'openfreemap', mapboxToken: '' };
+}
+
+/**
+ * v2.2: Always open directly into a clean blank canvas on startup
+ * instead of loading a tutorial sample, while preserving Mapbox settings.
+ */
+function loadInitialProject(): ProjectData {
+  const blank = createBlankProject();
+  const saved = loadSavedBasemapSettings();
+  return {
+    ...blank,
+    style: {
+      ...blank.style,
+      basemapProvider: saved.basemapProvider,
+      mapboxToken: saved.mapboxToken,
+    },
+  };
 }
 
 export default function App() {
@@ -109,29 +138,29 @@ export default function App() {
     });
   }, []);
 
-  // Persist to localStorage
+  // Persist basemap provider & Mapbox token settings
   useEffect(() => {
-    const timer = window.setTimeout(() => {
-      const payload: ProjectData = {
-        version: 2,
-        title,
-        viewport,
-        nodes,
-        routes: routes.map(({ loading, error, ...rest }) => rest),
-        style: styleConfig,
-      };
-      try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
-      } catch {
-        // ignore quota exceeded
-      }
-    }, 400);
-    return () => window.clearTimeout(timer);
-  }, [title, viewport, nodes, routes, styleConfig]);
+    try {
+      localStorage.setItem(
+        SETTINGS_STORAGE_KEY,
+        JSON.stringify({
+          basemapProvider: styleConfig.basemapProvider,
+          mapboxToken: styleConfig.mapboxToken,
+        })
+      );
+    } catch {
+      // ignore storage error
+    }
+  }, [styleConfig.basemapProvider, styleConfig.mapboxToken]);
 
   // Fetch multi-modal geometry for a single route edge
   const hydrateEdgeRoute = useCallback(
-    async (edgeId: string, overrideMode?: RouteMode, customWaypoints?: LngLat[]) => {
+    async (
+      edgeId: string,
+      overrideMode?: RouteMode,
+      customWaypoints?: LngLat[],
+      overrideTransitPreference?: TransitPreference
+    ) => {
       const edge = routesRef.current.find((r) => r.id === edgeId);
       if (!edge) return;
       const from = nodesRef.current.find((n) => n.id === edge.fromId);
@@ -139,6 +168,7 @@ export default function App() {
       if (!from || !to) return;
 
       const mode = overrideMode ?? edge.mode;
+      const preference = overrideTransitPreference ?? edge.transitPreference ?? 'all';
       const waypoints: LngLat[] = customWaypoints ?? [
         [from.lng, from.lat],
         ...edge.viaPoints,
@@ -149,7 +179,12 @@ export default function App() {
         prev.map((r) => (r.id === edgeId ? { ...r, loading: true, error: undefined } : r))
       );
 
-      const res = await fetchMultiModalRoute(mode, waypoints, styleRef.current.mapboxToken);
+      const res = await fetchMultiModalRoute(
+        mode,
+        waypoints,
+        styleRef.current.mapboxToken,
+        preference
+      );
 
       setRoutes((prev) =>
         prev.map((r) =>
@@ -159,6 +194,9 @@ export default function App() {
                 rawCoords: res.coords,
                 distanceKm: res.distanceKm,
                 transitSummary: res.transitSummary,
+                transitOptions: mode === 'transit' ? res.transitOptions : undefined,
+                selectedTransitOptionId:
+                  mode === 'transit' ? res.selectedTransitOptionId : undefined,
                 loading: false,
                 error: res.error,
               }
@@ -182,7 +220,7 @@ export default function App() {
         while (queue.length > 0) {
           const item = queue.shift();
           if (!item) break;
-          await hydrateEdgeRoute(item.id, item.mode);
+          await hydrateEdgeRoute(item.id, item.mode, undefined, item.transitPreference);
         }
       });
       await Promise.all(workers);
@@ -293,7 +331,10 @@ export default function App() {
   );
 
   const handleUpdateNode = useCallback((id: string, patch: Partial<MapNode>) => {
-    setNodes((prev) => prev.map((n) => (n.id === id ? { ...n, ...patch } : n)));
+    setNodes((prev) => {
+      const next = prev.map((n) => (n.id === id ? { ...n, ...patch } : n));
+      return 'day' in patch ? sortNodesByDay(next) : next;
+    });
   }, []);
 
   const handleDeleteNode = useCallback(
@@ -324,7 +365,12 @@ export default function App() {
               ? { lng, lat }
               : nodesRef.current.find((n) => n.id === r.toId);
           if (from && to) {
-            hydrateEdgeRoute(r.id, r.mode, [[from.lng, from.lat], ...r.viaPoints, [to.lng, to.lat]]);
+            hydrateEdgeRoute(
+              r.id,
+              r.mode,
+              [[from.lng, from.lat], ...r.viaPoints, [to.lng, to.lat]],
+              r.transitPreference
+            );
           }
         });
       }
@@ -370,19 +416,25 @@ export default function App() {
         day: inheritedDay,
         viaPoints: [],
         rawCoords: [],
+        transitPreference: defaultRouteMode === 'transit' ? 'all' : undefined,
         curveArch: defaultRouteMode === 'free-curve' ? 0.18 : undefined,
         loading: defaultRouteMode !== 'free-curve',
       };
-      setRoutes((prev) => [...prev, newEdge]);
+      setRoutes((prev) => sortRoutesByDay([...prev, newEdge], false));
       setSelectedRouteId(id);
       setSelectedNodeId(null);
 
       if (defaultRouteMode !== 'free-curve' && fromNode && toNode) {
         window.setTimeout(() => {
-          hydrateEdgeRoute(id, defaultRouteMode, [
-            [fromNode.lng, fromNode.lat],
-            [toNode.lng, toNode.lat],
-          ]);
+          hydrateEdgeRoute(
+            id,
+            defaultRouteMode,
+            [
+              [fromNode.lng, fromNode.lat],
+              [toNode.lng, toNode.lat],
+            ],
+            'all'
+          );
         }, 0);
       }
     },
@@ -406,13 +458,128 @@ export default function App() {
 
   const handleUpdateRoute = useCallback(
     (id: string, patch: Partial<RouteEdge>, refetch = false) => {
-      setRoutes((prev) => prev.map((r) => (r.id === id ? { ...r, ...patch } : r)));
+      const dayChanged = 'day' in patch;
+      if (dayChanged) pushUndo();
+      setRoutes((prev) => {
+        const next = prev.map((r) => (r.id === id ? { ...r, ...patch } : r));
+        return dayChanged ? sortRoutesByDay(next, false) : next;
+      });
       if (refetch) {
-        window.setTimeout(() => hydrateEdgeRoute(id, patch.mode), 0);
+        window.setTimeout(
+          () => hydrateEdgeRoute(id, patch.mode, undefined, patch.transitPreference),
+          0
+        );
       }
     },
-    [hydrateEdgeRoute]
+    [hydrateEdgeRoute, pushUndo]
   );
+
+  // Fetch / filter public transit candidates for manual selection
+  const handleFetchTransitOptions = useCallback(
+    async (edgeId: string, preference: TransitPreference, autoSelectFirst: boolean) => {
+      const edge = routesRef.current.find((r) => r.id === edgeId);
+      if (!edge) return;
+      const from = nodesRef.current.find((n) => n.id === edge.fromId);
+      const to = nodesRef.current.find((n) => n.id === edge.toId);
+      if (!from || !to) return;
+
+      if (autoSelectFirst) {
+        pushUndo();
+        setRoutes((prev) =>
+          prev.map((r) =>
+            r.id === edgeId ? { ...r, transitPreference: preference } : r
+          )
+        );
+        await hydrateEdgeRoute(edgeId, 'transit', undefined, preference);
+        return;
+      }
+
+      // Browse candidates without overwriting current geometry yet
+      setRoutes((prev) =>
+        prev.map((r) =>
+          r.id === edgeId
+            ? { ...r, transitPreference: preference, loading: true, error: undefined }
+            : r
+        )
+      );
+
+      const options = await fetchTransitCandidateOptions(
+        [
+          [from.lng, from.lat],
+          ...edge.viaPoints,
+          [to.lng, to.lat],
+        ],
+        preference
+      );
+
+      setRoutes((prev) =>
+        prev.map((r) => {
+          if (r.id !== edgeId) return r;
+          const matched = options.find((o) => o.summary === r.transitSummary);
+          return {
+            ...r,
+            loading: false,
+            transitOptions: options,
+            selectedTransitOptionId: matched?.id ?? r.selectedTransitOptionId,
+          };
+        })
+      );
+    },
+    [hydrateEdgeRoute, pushUndo]
+  );
+
+  const handleSelectTransitOption = useCallback(
+    (edgeId: string, option: TransitOption) => {
+      pushUndo();
+      setRoutes((prev) =>
+        prev.map((r) =>
+          r.id === edgeId
+            ? {
+                ...r,
+                rawCoords: option.coords,
+                distanceKm: option.distanceKm,
+                transitSummary: option.summary,
+                selectedTransitOptionId: option.id,
+                error: undefined,
+              }
+            : r
+        )
+      );
+      showToast(`已切换公共交通方案：${option.summary}`);
+    },
+    [pushUndo, showToast]
+  );
+
+  // Manual route reordering (drag-and-drop or up/down arrows)
+  const handleMoveRoute = useCallback(
+    (fromIndex: number, toIndex: number) => {
+      if (fromIndex === toIndex) return;
+      const len = routesRef.current.length;
+      if (fromIndex < 0 || fromIndex >= len || toIndex < 0 || toIndex >= len) return;
+      pushUndo();
+      setRoutes((prev) => {
+        const next = [...prev];
+        const [moved] = next.splice(fromIndex, 1);
+        next.splice(toIndex, 0, moved);
+        return next;
+      });
+    },
+    [pushUndo]
+  );
+
+  const handleSortRoutesByDay = useCallback(() => {
+    if (routesRef.current.length <= 1) return;
+    pushUndo();
+    setRoutes((prev) => sortRoutesByDay(prev, true));
+    showToast('已按天数与行程连接顺序自动排序路线');
+  }, [pushUndo, showToast]);
+
+  const handleSortNodesByDay = useCallback(() => {
+    if (nodesRef.current.length <= 1) return;
+    pushUndo();
+    setNodes((prev) => sortNodesByDay(prev));
+    showToast('已按天数顺序自动排序目的地');
+  }, [pushUndo, showToast]);
 
   const handleDeleteRoute = useCallback(
     (id: string) => {
@@ -442,11 +609,12 @@ export default function App() {
         const to = nodesRef.current.find((n) => n.id === existing.toId);
         if (from && to) {
           window.setTimeout(() => {
-            hydrateEdgeRoute(routeId, existing.mode, [
-              [from.lng, from.lat],
-              ...nextVia,
-              [to.lng, to.lat],
-            ]);
+            hydrateEdgeRoute(
+              routeId,
+              existing.mode,
+              [[from.lng, from.lat], ...nextVia, [to.lng, to.lat]],
+              existing.transitPreference
+            );
           }, 0);
         }
       }
@@ -474,11 +642,12 @@ export default function App() {
         const from = nodesRef.current.find((n) => n.id === targetEdge!.fromId);
         const to = nodesRef.current.find((n) => n.id === targetEdge!.toId);
         if (from && to) {
-          hydrateEdgeRoute(routeId, targetEdge.mode, [
-            [from.lng, from.lat],
-            ...updatedVia,
-            [to.lng, to.lat],
-          ]);
+          hydrateEdgeRoute(
+            routeId,
+            targetEdge.mode,
+            [[from.lng, from.lat], ...updatedVia, [to.lng, to.lat]],
+            targetEdge.transitPreference
+          );
         }
       }
     },
@@ -501,11 +670,12 @@ export default function App() {
         const to = nodesRef.current.find((n) => n.id === existing.toId);
         if (from && to) {
           window.setTimeout(() => {
-            hydrateEdgeRoute(routeId, existing.mode, [
-              [from.lng, from.lat],
-              ...nextVia,
-              [to.lng, to.lat],
-            ]);
+            hydrateEdgeRoute(
+              routeId,
+              existing.mode,
+              [[from.lng, from.lat], ...nextVia, [to.lng, to.lat]],
+              existing.transitPreference
+            );
           }, 0);
         }
       }
@@ -540,13 +710,23 @@ export default function App() {
 
   const handleClearAll = useCallback(() => {
     pushUndo();
-    setTitle('我的旅行路线');
+    const blank = createBlankProject();
+    setTitle(blank.title);
     setNodes([]);
     setRoutes([]);
+    setStyleConfig((prev) => ({
+      ...prev,
+      hud: {
+        ...prev.hud,
+        subtitle: '',
+        dateRange: '',
+        daysOverride: undefined,
+      },
+    }));
     setSelectedNodeId(null);
     setSelectedRouteId(null);
     setConnectFromId(null);
-    showToast('画布已清空，可用顶部搜索框精准查找地点');
+    showToast('已新建空白画布，可用顶部搜索框精准查找地点');
   }, [pushUndo, showToast]);
 
   const handleSaveJson = useCallback(() => {
@@ -555,7 +735,9 @@ export default function App() {
       title,
       viewport,
       nodes,
-      routes: routes.map(({ loading, error, ...rest }) => rest),
+      routes: routes.map(
+        ({ loading, error, transitOptions, selectedTransitOptionId, ...rest }) => rest
+      ),
       style: { ...styleConfig, mapboxToken: '' },
     };
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
@@ -586,6 +768,7 @@ export default function App() {
           ...parsed.style,
           hud: { ...DEFAULT_HUD, ...(parsed.style?.hud ?? {}) },
           mapboxToken: prev.mapboxToken,
+          basemapProvider: prev.basemapProvider,
         }));
         if (parsed.viewport) {
           mapRef.current?.flyTo({
@@ -683,14 +866,11 @@ export default function App() {
         onChangeTitle={setTitle}
         canUndo={undoStack.length > 0}
         onUndo={handleUndo}
-        onLoadHongKongSample={() =>
+        onLoadSample={() =>
           applySampleProject(
             createHongKongSample(),
             '已载入香港三日示例，正在规划港铁 / 巴士 / 步行路线…'
           )
-        }
-        onLoadHokurikuSample={() =>
-          applySampleProject(createHokurikuSample(), '已载入北陆六日示例路线…')
         }
         onClearAll={handleClearAll}
         onSaveJson={handleSaveJson}
@@ -724,6 +904,11 @@ export default function App() {
           }}
           onUpdateRoute={handleUpdateRoute}
           onDeleteRoute={handleDeleteRoute}
+          onMoveRoute={handleMoveRoute}
+          onSortRoutesByDay={handleSortRoutesByDay}
+          onSortNodesByDay={handleSortNodesByDay}
+          onFetchTransitOptions={handleFetchTransitOptions}
+          onSelectTransitOption={handleSelectTransitOption}
           onRefetchAllRoutes={() => hydrateMissingRoutes(undefined, true)}
         />
 

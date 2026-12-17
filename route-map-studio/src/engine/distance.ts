@@ -149,7 +149,11 @@ export function computeTripStats(
   const totalDays =
     typeof daysOverride === 'number' && daysOverride > 0
       ? daysOverride
-      : Math.max(1, maxDay || (routes.length > 0 ? 1 : 0));
+      : maxDay > 0
+        ? maxDay
+        : routes.length > 0 || nodes.length > 0
+          ? 1
+          : 0;
 
   return {
     totalDistanceKm,
@@ -157,4 +161,73 @@ export function computeTripStats(
     stopCount: nodes.length,
     dayBreakdown,
   };
+}
+
+/**
+ * Chain connected routes within a single day group (A->B, B->C, C->D)
+ * while preserving original relative order for branches or disconnected legs.
+ */
+function chainEdgesInGroup(group: RouteEdge[]): RouteEdge[] {
+  if (group.length <= 1) return group;
+
+  const remaining = [...group];
+  const result: RouteEdge[] = [];
+
+  while (remaining.length > 0) {
+    // Prefer starting from an edge whose fromId has no incoming edge in remaining
+    const toIds = new Set(remaining.map((e) => e.toId));
+    let startIdx = remaining.findIndex((e) => !toIds.has(e.fromId));
+    if (startIdx === -1) startIdx = 0;
+
+    let current = remaining.splice(startIdx, 1)[0];
+    result.push(current);
+
+    // Follow connected outgoing edges from current.toId
+    while (true) {
+      const nextIdx = remaining.findIndex((e) => e.fromId === current.toId);
+      if (nextIdx === -1) break;
+      current = remaining.splice(nextIdx, 1)[0];
+      result.push(current);
+    }
+  }
+
+  return result;
+}
+
+/**
+ * Sort routes by trip day ascending (Day 1..20, unassigned at end).
+ * - chainWithinDay=false: stable sort preserving user's manual order within each day.
+ * - chainWithinDay=true: also chains connected legs (A->B->C) within each day.
+ */
+export function sortRoutesByDay(routes: RouteEdge[], chainWithinDay = false): RouteEdge[] {
+  if (routes.length <= 1) return routes;
+
+  const dayOf = (r: RouteEdge) => (typeof r.day === 'number' && r.day > 0 ? r.day : Number.MAX_SAFE_INTEGER);
+  const stableSorted = [...routes].sort((a, b) => dayOf(a) - dayOf(b));
+
+  if (!chainWithinDay) return stableSorted;
+
+  const groups = new Map<number, RouteEdge[]>();
+  for (const r of stableSorted) {
+    const key = dayOf(r);
+    const list = groups.get(key) ?? [];
+    list.push(r);
+    groups.set(key, list);
+  }
+
+  const out: RouteEdge[] = [];
+  for (const key of Array.from(groups.keys()).sort((a, b) => a - b)) {
+    const group = groups.get(key)!;
+    out.push(...(key === Number.MAX_SAFE_INTEGER ? group : chainEdgesInGroup(group)));
+  }
+  return out;
+}
+
+/**
+ * Stably sort destination nodes by trip day ascending (Day 1..20, unassigned at end).
+ */
+export function sortNodesByDay(nodes: MapNode[]): MapNode[] {
+  if (nodes.length <= 1) return nodes;
+  const dayOf = (n: MapNode) => (typeof n.day === 'number' && n.day > 0 ? n.day : Number.MAX_SAFE_INTEGER);
+  return [...nodes].sort((a, b) => dayOf(a) - dayOf(b));
 }

@@ -48,6 +48,9 @@ export function buildFontStack(primaryFamily: string): string {
   return `"${clean}", "Irohamaru", "LXGW WenKai", "Hiragino Mincho ProN", serif`;
 }
 
+export const MAX_TRIP_DAYS = 20;
+export const DAY_OPTIONS = Array.from({ length: MAX_TRIP_DAYS }, (_, i) => i + 1);
+
 /**
  * Restrained editorial palette when "按天数区分颜色" is enabled
  */
@@ -59,6 +62,11 @@ export const DAY_PALETTE: Array<{ stroke: string; glow: string }> = [
   { stroke: '#C9EBDA', glow: '#49B889' }, // Day 5: Pine Mist Mint
   { stroke: '#DDD3FA', glow: '#997DF2' }, // Day 6: Twilight Lavender
   { stroke: '#F2E0A8', glow: '#D9A726' }, // Day 7: Warm Ochre
+  { stroke: '#C4ECEE', glow: '#38B2AC' }, // Day 8: Glacier Teal
+  { stroke: '#F7C9C4', glow: '#E06B63' }, // Day 9: Coral Clay
+  { stroke: '#DCEBBF', glow: '#84B84A' }, // Day 10: Olive Moss
+  { stroke: '#CFD6FA', glow: '#6B82F0' }, // Day 11: Periwinkle Dusk
+  { stroke: '#F2D2EB', glow: '#CE72BA' }, // Day 12: Plum Mist
 ];
 
 export function getRouteVisualColors(

@@ -28,13 +28,30 @@ export interface MapNode {
 }
 
 export type RouteMode = 'road' | 'transit' | 'rail' | 'walking' | 'free-curve';
+export type TransitPreference = 'all' | 'rail' | 'bus' | 'ferry';
+
+export interface TransitOption {
+  id: string;
+  /** Concise route badge summary e.g. "260", "TWL", "6X · HKI-40" */
+  summary: string;
+  /** Transit leg modes involved e.g. ["SUBWAY"], ["BUS"], ["FERRY"] */
+  modes: string[];
+  /** Total trip duration in minutes */
+  durationMin: number;
+  /** Number of transfers */
+  transfers: number;
+  /** Polyline distance in km */
+  distanceKm: number;
+  /** Full decoded polyline coordinates */
+  coords: LngLat[];
+}
 
 export interface RouteEdge {
   id: string;
   fromId: string;
   toId: string;
   mode: RouteMode;
-  /** Optional trip day number (1, 2, 3...) */
+  /** Optional trip day number (1..20) */
   day?: number;
   /** User-added intermediate bend points / routing waypoints */
   viaPoints: LngLat[];
@@ -44,6 +61,8 @@ export interface RouteEdge {
   distanceKm?: number;
   /** Transit line summary e.g. "AEL", "TWL", "Bus 6X" */
   transitSummary?: string;
+  /** Preferred transit sub-mode when mode === 'transit' */
+  transitPreference?: TransitPreference;
   /** Optional per-route smoothness override (0..1). Undefined uses global style.smoothness */
   smoothness?: number;
   /** Arch amount for 2-point free-curve mode (-0.6..0.6) */
@@ -51,6 +70,8 @@ export interface RouteEdge {
   /** Runtime UI state (not persisted) */
   loading?: boolean;
   error?: string;
+  transitOptions?: TransitOption[];
+  selectedTransitOptionId?: string;
 }
 
 export type AspectRatio = '1:1' | '4:5' | '3:4' | '16:9' | 'free';

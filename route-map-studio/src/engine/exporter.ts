@@ -139,11 +139,51 @@ function drawPosterHudCanvas(
   const activeModes = !hud.colorByDay && hud.differentiateModes ? getActiveModes(routes) : [];
   const hasLegend = hud.showLegend && (activeDays.length > 0 || activeModes.length > 0);
 
+  // Pre-wrap legend rows so multi-day trips (up to 20 days) never clip off canvas
+  type LegendEntry = { label: string; color: string; dash?: number[]; width: number };
+  const legendRows: LegendEntry[][] = [];
+  const maxLegendW = Math.max(180, Math.min(360, cropW - padX * 2));
+
+  if (hasLegend) {
+    const rawItems =
+      activeDays.length > 0
+        ? activeDays.map((d) => ({
+            label: hud.language === 'zh' ? `第${d}天` : `Day ${d}`,
+            color: DAY_PALETTE[(d - 1) % DAY_PALETTE.length].stroke,
+            dash: undefined as number[] | undefined,
+          }))
+        : activeModes.map((m) => ({
+            label:
+              hud.language === 'zh'
+                ? ROUTE_MODE_META[m].shortLabel
+                : ROUTE_MODE_META[m].enLabel,
+            color: style.routeColor,
+            dash: getRouteDashArray(m, true),
+          }));
+
+    ctx.save();
+    ctx.font = `400 11px ${buildFontStack(style.fontFamily)}`;
+    let currentRow: LegendEntry[] = [];
+    let rowW = 0;
+    for (const it of rawItems) {
+      const w = 22 + ctx.measureText(it.label).width + 14;
+      if (currentRow.length > 0 && rowW + w - 14 > maxLegendW) {
+        legendRows.push(currentRow);
+        currentRow = [];
+        rowW = 0;
+      }
+      currentRow.push({ ...it, width: w });
+      rowW += w;
+    }
+    if (currentRow.length > 0) legendRows.push(currentRow);
+    ctx.restore();
+  }
+
   // Estimate block height to position cleanly at top or bottom
   let blockH = 26; // title
   if (metaSub) blockH += 18;
   if (statsLine) blockH += 22;
-  if (hasLegend) blockH += 24;
+  if (legendRows.length > 0) blockH += 6 + legendRows.length * 18;
 
   let curY = isBottom ? cropH - padY - blockH : padY;
 
@@ -195,53 +235,36 @@ function drawPosterHudCanvas(
     curY += 22;
   }
 
-  // Minimalist legend row (Days or Modes)
-  if (hasLegend) {
-    const items =
-      activeDays.length > 0
-        ? activeDays.slice(0, 6).map((d) => ({
-            label: hud.language === 'zh' ? `第${d}天` : `Day ${d}`,
-            color: DAY_PALETTE[(d - 1) % DAY_PALETTE.length].stroke,
-            dash: undefined as number[] | undefined,
-          }))
-        : activeModes.map((m) => ({
-            label:
-              hud.language === 'zh'
-                ? ROUTE_MODE_META[m].shortLabel
-                : ROUTE_MODE_META[m].enLabel,
-            color: style.routeColor,
-            dash: getRouteDashArray(m, true),
-          }));
-
-    ctx.font = `400 11px ${buildFontStack(style.fontFamily)}`;
-    const itemWidths = items.map((it) => 22 + ctx.measureText(it.label).width + 14);
-    const totalW = itemWidths.reduce((a, b) => a + b, 0) - 14;
-    let lx = isRight ? anchorX - totalW : anchorX;
-    const ly = curY + 7;
-
+  // Minimalist legend rows (Days or Modes)
+  if (legendRows.length > 0) {
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    for (let i = 0; i < items.length; i++) {
-      const it = items[i];
-      ctx.save();
-      ctx.strokeStyle = it.color;
-      ctx.lineWidth = 2;
-      ctx.lineCap = 'round';
-      if (it.dash) ctx.setLineDash(it.dash);
-      ctx.beginPath();
-      ctx.moveTo(lx, ly);
-      ctx.lineTo(lx + 16, ly);
-      ctx.stroke();
-      ctx.restore();
+    let ly = curY + 7;
+    for (const row of legendRows) {
+      const totalW = row.reduce((a, b) => a + b.width, 0) - 14;
+      let lx = isRight ? anchorX - totalW : anchorX;
+      for (const it of row) {
+        ctx.save();
+        ctx.strokeStyle = it.color;
+        ctx.lineWidth = 2;
+        ctx.lineCap = 'round';
+        if (it.dash) ctx.setLineDash(it.dash);
+        ctx.beginPath();
+        ctx.moveTo(lx, ly);
+        ctx.lineTo(lx + 16, ly);
+        ctx.stroke();
+        ctx.restore();
 
-      drawCrispText(
-        it.label,
-        lx + 21,
-        ly,
-        `400 11px ${buildFontStack(style.fontFamily)}`,
-        textMuted
-      );
-      lx += itemWidths[i];
+        drawCrispText(
+          it.label,
+          lx + 21,
+          ly,
+          `400 11px ${buildFontStack(style.fontFamily)}`,
+          textMuted
+        );
+        lx += it.width;
+      }
+      ly += 18;
     }
   }
 

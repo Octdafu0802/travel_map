@@ -4,9 +4,8 @@ import {
   FolderOpen,
   Save,
   Sparkles,
-  Trash2,
+  FilePlus2,
   Undo2,
-  TrainFront,
 } from 'lucide-react';
 
 interface TopBarProps {
@@ -14,8 +13,7 @@ interface TopBarProps {
   onChangeTitle: (t: string) => void;
   canUndo: boolean;
   onUndo: () => void;
-  onLoadHongKongSample: () => void;
-  onLoadHokurikuSample: () => void;
+  onLoadSample: () => void;
   onClearAll: () => void;
   onSaveJson: () => void;
   onLoadJson: (file: File) => void;
@@ -26,8 +24,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onChangeTitle,
   canUndo,
   onUndo,
-  onLoadHongKongSample,
-  onLoadHokurikuSample,
+  onLoadSample,
   onClearAll,
   onSaveJson,
   onLoadJson,
@@ -40,7 +37,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             <Compass className="w-4 h-4 text-amber-200" />
           </div>
           <span className="text-xs font-semibold tracking-wider text-zinc-200 uppercase hidden sm:inline">
-            RouteMap Studio <span className="text-amber-300">v2.1</span>
+            RouteMap Studio <span className="text-amber-300">v2.2</span>
           </span>
         </div>
 
@@ -69,30 +66,21 @@ export const TopBar: React.FC<TopBarProps> = ({
         <div className="w-px h-4 bg-zinc-800 mx-1" />
 
         <button
-          onClick={onLoadHongKongSample}
-          className="flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs text-emerald-200/90 hover:text-emerald-100 hover:bg-emerald-400/10 transition"
-          title="载入香港三日公交/地铁/渡轮/步行示例"
-        >
-          <TrainFront className="w-3.5 h-3.5" />
-          <span>香港示例</span>
-        </button>
-
-        <button
-          onClick={onLoadHokurikuSample}
-          className="flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs text-amber-200/90 hover:text-amber-100 hover:bg-amber-300/10 transition"
-          title="载入北陆六日示例路线"
-        >
-          <Sparkles className="w-3.5 h-3.5" />
-          <span>北陆示例</span>
-        </button>
-
-        <button
           onClick={onClearAll}
-          className="flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs text-zinc-400 hover:text-red-300 hover:bg-red-500/10 transition"
+          className="flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs text-zinc-300 hover:text-white hover:bg-zinc-800/80 transition"
           title="新建空白画布"
         >
-          <Trash2 className="w-3.5 h-3.5" />
-          <span className="hidden lg:inline">清空</span>
+          <FilePlus2 className="w-3.5 h-3.5" />
+          <span>新建</span>
+        </button>
+
+        <button
+          onClick={onLoadSample}
+          className="flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs text-amber-200/90 hover:text-amber-100 hover:bg-amber-300/10 transition"
+          title="载入香港三日多交通示例路线"
+        >
+          <Sparkles className="w-3.5 h-3.5" />
+          <span>示例</span>
         </button>
 
         <div className="w-px h-4 bg-zinc-800 mx-1" />

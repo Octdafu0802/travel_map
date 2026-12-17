@@ -438,7 +438,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       const days = Array.from(
         new Set(routes.map((r) => r.day).filter((d): d is number => Boolean(d && d > 0)))
       ).sort((a, b) => a - b);
-      return days.slice(0, 6).map((d) => ({
+      return days.map((d) => ({
         key: `d-${d}`,
         label: hud.language === 'zh' ? `第${d}天` : `Day ${d}`,
         color: DAY_PALETTE[(d - 1) % DAY_PALETTE.length].stroke,
@@ -879,7 +879,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
           )}
 
           {activeLegendItems.length > 0 && (
-            <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 mt-1.5 opacity-75">
+            <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 mt-1.5 opacity-75 max-w-[360px]">
               {activeLegendItems.map((it) => (
                 <div key={it.key} className="flex items-center gap-1.5">
                   <svg width="18" height="6" className="overflow-visible">
