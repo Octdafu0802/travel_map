@@ -29,7 +29,7 @@
 ### 方式一：直接下载桌面安装包（推荐，免装 Node.js）
 前往本仓库右侧的 **[Releases](../../releases)** 页面下载对应平台的安装包：
 - **macOS (Apple Silicon)**：`RouteMap-Studio-2.1.0-mac-arm64.dmg`（拖入「应用程序」即可使用；首次打开若提示未签名，在「系统设置 → 隐私与安全性」点击「仍要打开」或右键打开即可）
-- **Windows (x64)**：`RouteMap-Studio-2.1.0-win-x64-nsis.exe`（安装版）或 `RouteMap-Studio-2.1.0-win-x64-portable.exe`（绿色免安装版）
+- **Windows (x64)**：`RouteMap-Studio-2.1.0-win-x64-Setup.exe`（安装版）或 `RouteMap-Studio-2.1.0-win-x64-Portable.exe`（绿色免安装版）
 
 ### 方式二：双击脚本以本地 Web 模式运行（需 Node.js v18+）
 - **macOS**：双击根目录的 `启动路线图工坊.command`

@@ -41,6 +41,8 @@ jobs:
 
       - name: Build desktop installers
         working-directory: route-map-studio
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: false
         run: npm run ${{ matrix.script }}
 
       - name: Upload build artifacts

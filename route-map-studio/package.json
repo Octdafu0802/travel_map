@@ -88,15 +88,18 @@
             "x64"
           ]
         }
-      ],
-      "artifactName": "RouteMap-Studio-${version}-win-${arch}-${target}.${ext}"
+      ]
     },
     "nsis": {
+      "artifactName": "RouteMap-Studio-${version}-win-${arch}-Setup.${ext}",
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
       "shortcutName": "RouteMap Studio"
+    },
+    "portable": {
+      "artifactName": "RouteMap-Studio-${version}-win-${arch}-Portable.${ext}"
     }
   }
 }
