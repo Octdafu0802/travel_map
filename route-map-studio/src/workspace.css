@@ -1,0 +1,8 @@
+.viewer .map-editor svg [class*='pointer-events-auto'] {
+  pointer-events: none;
+}
+
+.viewer .map-editor .edit-tools,
+.viewer .map-editor .search-tools {
+  display: none;
+}

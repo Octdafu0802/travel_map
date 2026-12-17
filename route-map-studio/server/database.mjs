@@ -1,0 +1,105 @@
+import { PGlite } from '@electric-sql/pglite';
+import pg from 'pg';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+
+const schema = `
+  CREATE TABLE IF NOT EXISTS accounts (
+    id uuid PRIMARY KEY, username text UNIQUE NOT NULL, password_hash text NOT NULL
+  );
+  ALTER TABLE accounts ADD COLUMN IF NOT EXISTS role text NOT NULL DEFAULT 'user';
+  ALTER TABLE accounts ADD COLUMN IF NOT EXISTS storage_quota_bytes bigint NOT NULL DEFAULT 2147483648;
+  ALTER TABLE accounts ADD COLUMN IF NOT EXISTS created_at timestamptz NOT NULL DEFAULT now();
+  CREATE TABLE IF NOT EXISTS app_settings (key text PRIMARY KEY, value text NOT NULL);
+  INSERT INTO app_settings (key, value) VALUES ('default_storage_quota_bytes', '2147483648')
+    ON CONFLICT (key) DO NOTHING;
+  CREATE TABLE IF NOT EXISTS friendships (
+    requester uuid NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    addressee uuid NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    status text NOT NULL CHECK (status IN ('pending', 'accepted')),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (requester, addressee),
+    CHECK (requester <> addressee)
+  );
+  CREATE INDEX IF NOT EXISTS friendships_addressee_idx ON friendships (addressee, status);
+  CREATE INDEX IF NOT EXISTS friendships_requester_idx ON friendships (requester, status);
+  CREATE TABLE IF NOT EXISTS sessions (
+    digest text PRIMARY KEY, account uuid NOT NULL REFERENCES accounts, expires_at timestamptz NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS documents (
+    id uuid PRIMARY KEY, owner uuid NOT NULL REFERENCES accounts, shared boolean NOT NULL,
+    data jsonb NOT NULL, revision integer NOT NULL DEFAULT 1, clocks jsonb NOT NULL DEFAULT '{}',
+    updated_at timestamptz NOT NULL DEFAULT now()
+  );
+  CREATE TABLE IF NOT EXISTS members (
+    doc uuid REFERENCES documents, account uuid REFERENCES accounts,
+    role text NOT NULL CHECK (role IN ('editor','viewer')), PRIMARY KEY(doc, account)
+  );
+  CREATE TABLE IF NOT EXISTS links (
+    project uuid REFERENCES documents, segment uuid REFERENCES documents,
+    day integer, PRIMARY KEY(project,segment)
+  );
+  CREATE TABLE IF NOT EXISTS project_tiles (
+    doc_id uuid NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+    tile_key text NOT NULL,
+    PRIMARY KEY (doc_id, tile_key)
+  );
+  CREATE INDEX IF NOT EXISTS owner_docs ON documents(owner);
+  CREATE INDEX IF NOT EXISTS member_docs ON members(account);
+  CREATE INDEX IF NOT EXISTS project_tiles_key ON project_tiles (tile_key);
+  CREATE TABLE IF NOT EXISTS cover_assets (
+    slug text PRIMARY KEY,
+    title text NOT NULL,
+    subtitle text NOT NULL,
+    location text NOT NULL,
+    coords_label text NOT NULL,
+    camera jsonb NOT NULL,
+    data jsonb NOT NULL,
+    active boolean NOT NULL DEFAULT true,
+    updated_at timestamptz NOT NULL DEFAULT now()
+  );
+  CREATE TABLE IF NOT EXISTS cover_tiles (
+    slug text NOT NULL REFERENCES cover_assets(slug) ON DELETE CASCADE,
+    tile_key text NOT NULL,
+    PRIMARY KEY (slug, tile_key)
+  );
+  CREATE INDEX IF NOT EXISTS cover_tiles_key ON cover_tiles (tile_key);
+`;
+
+export function resolveTileCacheDir() {
+  if (process.env.ROUTEMAP_TILE_CACHE) return process.env.ROUTEMAP_TILE_CACHE;
+  if (process.env.ROUTEMAP_DATA) return join(process.env.ROUTEMAP_DATA, 'tile-cache');
+  return join(homedir(), '.routemap-studio-pg', 'tile-cache');
+}
+
+export async function openDatabase() {
+  const tileCacheDir = resolveTileCacheDir();
+  if (!process.env.DATABASE_URL) {
+    const db = new PGlite(process.env.ROUTEMAP_DATA || join(homedir(), '.routemap-studio-pg'));
+    await db.exec(schema);
+    db.tileCacheDir = tileCacheDir;
+    return db;
+  }
+  const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
+  await pool.query(schema);
+  return {
+    tileCacheDir,
+    query: (sql, params) => pool.query(sql, params),
+    close: () => pool.end(),
+    async transaction(work) {
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        const result = await work(client);
+        await client.query('COMMIT');
+        return result;
+      } catch (error) {
+        await client.query('ROLLBACK');
+        throw error;
+      } finally {
+        client.release();
+      }
+    },
+  };
+}

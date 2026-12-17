@@ -1,0 +1,184 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import App from './App';
+import { api, ApiError, EditorSession, setToken, token, type CloudDoc, type Library } from './cloud';
+import { createBlankProject, createHongKongSample } from './presets/samples';
+import CoverShowcase from './components/CoverShowcase';
+import Dashboard from './components/Dashboard';
+import { useUiTheme } from './theme';
+import './workspace.css';
+
+function problem(error: unknown) {
+  return error instanceof Error ? error.message : '请求失败，请重试';
+}
+
+export type WorkspaceProps = {
+  session: EditorSession;
+  library: Library;
+  online: boolean;
+  open: (id?: string) => Promise<void>;
+};
+
+export default function Workspace() {
+  useUiTheme();
+  const [loggedIn, setLoggedIn] = useState(Boolean(token()));
+  const [library, setLibrary] = useState<Library>({ username: '', projects: [] });
+  const [session, setSession] = useState<EditorSession>();
+  const active = useRef<EditorSession>();
+  const navVersion = useRef(0);
+  const [online, setOnline] = useState(false);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [, redraw] = useState(0);
+  const listVersion = useRef(0);
+
+  const refreshList = useCallback(async () => {
+    const version = ++listVersion.current;
+    try {
+      const result = await api<Library>('/projects');
+      if (listVersion.current === version) setLibrary(result);
+    } catch (err) {
+      if (listVersion.current === version) setError(problem(err));
+    }
+  }, []);
+
+  const closeEditor = useCallback(() => {
+    active.current?.dispose();
+    active.current = undefined;
+    setSession(undefined);
+  }, []);
+
+  const signOut = useCallback(() => {
+    ++listVersion.current;
+    ++navVersion.current;
+    closeEditor();
+    setToken();
+    setLibrary({ username: '', projects: [] });
+    setLoggedIn(false);
+    setOnline(false);
+    setBusy(false);
+    setError('');
+  }, [closeEditor]);
+
+  useEffect(() => {
+    if (!loggedIn) return;
+    let stopped = false;
+    let retry: number;
+    let socket: WebSocket;
+    function connect() {
+      const url = new URL('/live', location.href);
+      url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      socket = new WebSocket(url);
+      socket.onopen = () => socket.send(token() ?? '');
+      socket.onmessage = () => {
+        if (stopped) return;
+        setOnline(true);
+        void refreshList();
+        void active.current?.refresh();
+      };
+      socket.onclose = event => {
+        if (stopped) return;
+        setOnline(false);
+        if (event.code === 4001) signOut();
+        else retry = window.setTimeout(connect, 1800);
+      };
+    }
+    connect();
+    void refreshList();
+    window.addEventListener('signedOut', signOut);
+    function warn(event: BeforeUnloadEvent) {
+      if (active.current?.dirty) {
+        event.preventDefault();
+        event.returnValue = true;
+      }
+    }
+    window.addEventListener('beforeunload', warn);
+    return () => {
+      stopped = true;
+      window.removeEventListener('signedOut', signOut);
+      window.removeEventListener('beforeunload', warn);
+      window.clearTimeout(retry);
+      socket.close();
+    };
+  }, [loggedIn, refreshList, signOut]);
+
+  async function open(id?: string) {
+    setError('');
+    const current = active.current;
+    const attempt = ++navVersion.current;
+    setBusy(true);
+    try {
+      if (current && !(await current.flush())) return;
+      if (attempt !== navVersion.current) return;
+      if (id) {
+        const doc = await api<CloudDoc>('/projects/' + id);
+        if (!token() || attempt !== navVersion.current) return;
+        if (current?.dirty && !(await current.flush())) return;
+        if (!token() || attempt !== navVersion.current) return;
+        const editor = new EditorSession(doc);
+        editor.onChange = () => redraw(n => n + 1);
+        editor.onClosed = () => {
+          if (active.current !== editor) return;
+          closeEditor();
+          setError('访问权限已变更，请重新打开路线');
+          void refreshList();
+        };
+        active.current?.dispose();
+        active.current = editor;
+        setSession(editor);
+        void editor.refresh();
+      } else {
+        closeEditor();
+        await refreshList();
+      }
+    } catch (err) {
+      if (attempt === navVersion.current) setError(problem(err));
+    } finally {
+      if (attempt === navVersion.current) setBusy(false);
+    }
+  }
+
+  async function create(kind: 'blank' | 'hk') {
+    setError('');
+    setBusy(true);
+    const attempt = ++navVersion.current;
+    const data = kind === 'hk' ? createHongKongSample() : createBlankProject();
+    try {
+      const result = await api<{ id: string }>('/projects', data);
+      if (attempt === navVersion.current) await open(result.id);
+    } catch (err) {
+      if (attempt !== navVersion.current) return;
+      if (err instanceof ApiError && err.status === 413) {
+        if (err.storage) setLibrary(current => ({ ...current, storage: err.storage }));
+        setError(err.message);
+      } else {
+        setError(problem(err));
+      }
+    } finally {
+      if (attempt === navVersion.current) setBusy(false);
+    }
+  }
+
+  async function logout() {
+    setBusy(true);
+    try {
+      await api('/logout', {});
+      signOut();
+    } catch (err) {
+      if (token()) setError(problem(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (!loggedIn) return <CoverShowcase onAuthenticated={() => setLoggedIn(true)} />;
+  if (session) return <>
+    <App key={session.doc.id} workspace={{ session, library, online, open }} />
+    {error && <button type="button" role="alert"
+      className="fixed inset-x-[5%] bottom-[5%] z-[100] rounded-md border border-[var(--ui-border)] bg-[var(--ui-surface)] p-3 text-[var(--ui-danger)]"
+      onClick={() => setError('')}>{error} ×</button>}
+  </>;
+
+  return <Dashboard library={library} online={online} busy={busy} error={error}
+    onClearError={() => setError('')} onRefresh={refreshList} onOpenProject={open}
+    onCreateBlank={() => create('blank')} onCreateSample={() => create('hk')} onLogout={logout} />;
+}
