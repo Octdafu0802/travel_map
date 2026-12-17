@@ -19,23 +19,31 @@ export interface MapNode {
   lng: number;
   lat: number;
   tier: NodeTier;
+  /** Optional trip day number (1, 2, 3...) */
+  day?: number;
   /** Pixel offset from node dot center to label anchor point */
   labelOffset: [number, number];
   /** SVG text-anchor */
   labelAnchor: 'start' | 'middle' | 'end';
 }
 
-export type RouteMode = 'road' | 'free-curve';
+export type RouteMode = 'road' | 'transit' | 'rail' | 'walking' | 'free-curve';
 
 export interface RouteEdge {
   id: string;
   fromId: string;
   toId: string;
   mode: RouteMode;
+  /** Optional trip day number (1, 2, 3...) */
+  day?: number;
   /** User-added intermediate bend points / routing waypoints */
   viaPoints: LngLat[];
-  /** Cached real-road geometry from OSRM / Mapbox Directions */
+  /** Cached geometry from Transitous / BRouter / OSRM / Mapbox */
   rawCoords: LngLat[];
+  /** Real routed length in kilometers */
+  distanceKm?: number;
+  /** Transit line summary e.g. "AEL", "TWL", "Bus 6X" */
+  transitSummary?: string;
   /** Optional per-route smoothness override (0..1). Undefined uses global style.smoothness */
   smoothness?: number;
   /** Arch amount for 2-point free-curve mode (-0.6..0.6) */
@@ -48,6 +56,28 @@ export interface RouteEdge {
 export type AspectRatio = '1:1' | '4:5' | '3:4' | '16:9' | 'free';
 export type BasemapProvider = 'openfreemap' | 'mapbox';
 export type ToolMode = 'select' | 'add-node' | 'connect';
+export type HudCorner = 'top-left' | 'bottom-left' | 'top-right' | 'bottom-right';
+export type HudLanguage = 'zh' | 'en';
+
+export interface MapHudConfig {
+  /** Show poster title & stats card inside the export frame */
+  showPosterHud: boolean;
+  corner: HudCorner;
+  language: HudLanguage;
+  subtitle: string;
+  /** Optional date range text e.g. "2026.05.01 — 05.03" */
+  dateRange: string;
+  /** Manual override for total days (undefined = auto from max day across routes/nodes) */
+  daysOverride?: number;
+  showStats: boolean;
+  showLegend: boolean;
+  /** Show subtle distance badges along each route on the map */
+  showRouteDistances: boolean;
+  /** Differentiate transit modes with subtle stroke patterns (dashed walking/ferry, etc.) */
+  differentiateModes: boolean;
+  /** Tint routes subtly by Day number */
+  colorByDay: boolean;
+}
 
 export interface StyleConfig {
   themeId: string;
@@ -67,15 +97,17 @@ export interface StyleConfig {
   basemapLandColor: string;
   basemapWaterColor: string;
   basemapRoadOpacity: number; // 0..1.5
+  basemapRailOpacity: number; // 0..1.5 (helps dense transit cities like Hong Kong / Tokyo)
   basemapBoundaryOpacity: number; // 0..1
   showReferenceLabels: boolean;
   aspectRatio: AspectRatio;
   basemapProvider: BasemapProvider;
   mapboxToken: string;
+  hud: MapHudConfig;
 }
 
 export interface ProjectData {
-  version: 1;
+  version: 2;
   title: string;
   viewport: {
     center: LngLat;
@@ -90,6 +122,8 @@ export interface SearchResult {
   id: string;
   name: string;
   displayName: string;
+  category?: string;
   lng: number;
   lat: number;
+  source: 'photon' | 'nominatim' | 'mapbox' | 'coords';
 }

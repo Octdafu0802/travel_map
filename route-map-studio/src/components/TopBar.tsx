@@ -6,6 +6,7 @@ import {
   Sparkles,
   Trash2,
   Undo2,
+  TrainFront,
 } from 'lucide-react';
 
 interface TopBarProps {
@@ -13,7 +14,8 @@ interface TopBarProps {
   onChangeTitle: (t: string) => void;
   canUndo: boolean;
   onUndo: () => void;
-  onLoadSample: () => void;
+  onLoadHongKongSample: () => void;
+  onLoadHokurikuSample: () => void;
   onClearAll: () => void;
   onSaveJson: () => void;
   onLoadJson: (file: File) => void;
@@ -24,7 +26,8 @@ export const TopBar: React.FC<TopBarProps> = ({
   onChangeTitle,
   canUndo,
   onUndo,
-  onLoadSample,
+  onLoadHongKongSample,
+  onLoadHokurikuSample,
   onClearAll,
   onSaveJson,
   onLoadJson,
@@ -37,7 +40,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             <Compass className="w-4 h-4 text-amber-200" />
           </div>
           <span className="text-xs font-semibold tracking-wider text-zinc-200 uppercase hidden sm:inline">
-            RouteMap Studio
+            RouteMap Studio <span className="text-amber-300">v2.1</span>
           </span>
         </div>
 
@@ -47,7 +50,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           type="text"
           value={title}
           onChange={(e) => onChangeTitle(e.target.value)}
-          className="bg-transparent text-xs text-zinc-100 font-medium px-2 py-1 rounded hover:bg-zinc-900 focus:bg-zinc-900 focus:outline-none border border-transparent focus:border-zinc-700 w-52 sm:w-64 truncate"
+          className="bg-transparent text-xs text-zinc-100 font-medium px-2 py-1 rounded hover:bg-zinc-900 focus:bg-zinc-900 focus:outline-none border border-transparent focus:border-zinc-700 w-48 sm:w-60 truncate"
           placeholder="未命名旅行路线"
         />
       </div>
@@ -66,9 +69,18 @@ export const TopBar: React.FC<TopBarProps> = ({
         <div className="w-px h-4 bg-zinc-800 mx-1" />
 
         <button
-          onClick={onLoadSample}
+          onClick={onLoadHongKongSample}
+          className="flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs text-emerald-200/90 hover:text-emerald-100 hover:bg-emerald-400/10 transition"
+          title="载入香港三日公交/地铁/渡轮/步行示例"
+        >
+          <TrainFront className="w-3.5 h-3.5" />
+          <span>香港示例</span>
+        </button>
+
+        <button
+          onClick={onLoadHokurikuSample}
           className="flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs text-amber-200/90 hover:text-amber-100 hover:bg-amber-300/10 transition"
-          title="载入北陆示例路线"
+          title="载入北陆六日示例路线"
         >
           <Sparkles className="w-3.5 h-3.5" />
           <span>北陆示例</span>
@@ -80,7 +92,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           title="新建空白画布"
         >
           <Trash2 className="w-3.5 h-3.5" />
-          <span className="hidden md:inline">清空</span>
+          <span className="hidden lg:inline">清空</span>
         </button>
 
         <div className="w-px h-4 bg-zinc-800 mx-1" />
@@ -91,7 +103,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           title="保存工程文件 (.json)"
         >
           <Save className="w-3.5 h-3.5" />
-          <span>保存工程</span>
+          <span>保存</span>
         </button>
 
         <label

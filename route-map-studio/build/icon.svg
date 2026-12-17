@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1E1E22" />
+      <stop offset="55%" stop-color="#111114" />
+      <stop offset="100%" stop-color="#070709" />
+    </linearGradient>
+    <filter id="glow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="18" result="b1" />
+      <feMerge>
+        <feMergeNode in="b1" />
+        <feMergeNode in="SourceGraphic" />
+      </feMerge>
+    </filter>
+    <radialGradient id="nodeHalo" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#F5B24C" stop-opacity="0.95" />
+      <stop offset="45%" stop-color="#F0A63E" stop-opacity="0.45" />
+      <stop offset="100%" stop-color="#F0A63E" stop-opacity="0" />
+    </radialGradient>
+  </defs>
+
+  <!-- Rounded Squircle Background -->
+  <rect x="32" y="32" width="960" height="960" rx="220" fill="url(#bgGrad)" stroke="#2E2D32" stroke-width="6" />
+
+  <!-- Subtle Dark Map Grid / Road Texture -->
+  <g stroke="#2C2C32" stroke-width="4" fill="none" opacity="0.65" stroke-linecap="round">
+    <path d="M 140 280 C 310 250, 480 340, 880 230" />
+    <path d="M 130 560 C 360 510, 560 660, 890 520" />
+    <path d="M 180 820 C 380 760, 620 840, 860 720" />
+    <path d="M 300 130 C 260 360, 390 580, 290 880" />
+    <path d="M 650 140 C 710 380, 580 620, 720 880" />
+    <path d="M 460 130 C 490 360, 440 600, 520 890" stroke-dasharray="14 14" opacity="0.5" />
+  </g>
+
+  <!-- Organic Glowing Gold Route (Ambient Glow) -->
+  <g fill="none" stroke="#F0A63E" stroke-linecap="round" stroke-linejoin="round" filter="url(#glow)" opacity="0.72">
+    <path d="M 248 752 C 330 610, 470 590, 495 450 C 520 310, 660 280, 772 248" stroke-width="34" />
+    <path d="M 495 450 C 590 480, 650 565, 742 645" stroke-width="28" />
+  </g>
+
+  <!-- Organic Glowing Gold Route (Crisp Champagne Core) -->
+  <g fill="none" stroke="#F6EBC6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M 248 752 C 330 610, 470 590, 495 450 C 520 310, 660 280, 772 248" stroke-width="15" />
+    <path d="M 495 450 C 590 480, 650 565, 742 645" stroke-width="12" />
+  </g>
+
+  <!-- Destination Nodes (Minor & Major) -->
+  <!-- Start Major Node (Bottom-Left) -->
+  <g transform="translate(248, 752)">
+    <circle r="86" fill="url(#nodeHalo)" />
+    <circle r="30" fill="#F3A845" />
+    <circle r="19" fill="#FFFDF5" />
+  </g>
+
+  <!-- Hub Major Node (Center) -->
+  <g transform="translate(495, 450)">
+    <circle r="96" fill="url(#nodeHalo)" />
+    <circle r="34" fill="#F3A845" />
+    <circle r="22" fill="#FFFDF5" />
+  </g>
+
+  <!-- End Major Node (Top-Right) -->
+  <g transform="translate(772, 248)">
+    <circle r="90" fill="url(#nodeHalo)" />
+    <circle r="31" fill="#F3A845" />
+    <circle r="20" fill="#FFFDF5" />
+  </g>
+
+  <!-- Branch Minor Node (Bottom-Right) -->
+  <g transform="translate(742, 645)">
+    <circle r="66" fill="url(#nodeHalo)" />
+    <circle r="23" fill="#F3A845" />
+    <circle r="14" fill="#FFFDF5" />
+  </g>
+</svg>

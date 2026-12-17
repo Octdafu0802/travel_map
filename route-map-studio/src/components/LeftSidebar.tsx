@@ -1,6 +1,5 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
-  Search,
   Star,
   Circle,
   Trash2,
@@ -8,20 +7,24 @@ import {
   Sparkles,
   RefreshCw,
   Loader2,
-  Plus,
   Compass,
   GitBranch,
   MapPin,
+  TrainFront,
+  BusFront,
+  Footprints,
+  CalendarDays,
+  Milestone,
 } from 'lucide-react';
-import type {
-  LabelDirection,
-  MapNode,
-  RouteEdge,
-  RouteMode,
-  SearchResult,
-} from '../types';
-import { searchPlaces } from '../engine/geocoding';
-import { directionToOffset } from '../presets/hokurikuSample';
+import type { LabelDirection, MapNode, RouteEdge, RouteMode } from '../types';
+import { directionToOffset } from '../presets/samples';
+import { DAY_PALETTE, ROUTE_MODE_META } from '../presets/mapStyle';
+import {
+  computeTripStats,
+  formatDistance,
+  formatDistanceCompact,
+  getEdgeDistanceKm,
+} from '../engine/distance';
 
 interface LeftSidebarProps {
   nodes: MapNode[];
@@ -29,10 +32,10 @@ interface LeftSidebarProps {
   selectedNodeId: string | null;
   selectedRouteId: string | null;
   globalSmoothness: number;
-  mapboxToken: string;
+  daysOverride?: number;
+  colorByDay: boolean;
   onSelectNode: (id: string | null) => void;
   onSelectRoute: (id: string | null) => void;
-  onAddNodeFromSearch: (result: SearchResult, tier: 'major' | 'minor') => void;
   onUpdateNode: (id: string, patch: Partial<MapNode>) => void;
   onDeleteNode: (id: string) => void;
   onFlyToNode: (node: MapNode) => void;
@@ -53,16 +56,34 @@ const DIRECTIONS: Array<{ dir: LabelDirection; symbol: string; title: string }> 
   { dir: 'bottom-right', symbol: '↘', title: '右下' },
 ];
 
+const ALL_MODES: RouteMode[] = ['transit', 'rail', 'walking', 'road', 'free-curve'];
+
+function ModeIcon({ mode, className = 'w-3.5 h-3.5' }: { mode: RouteMode; className?: string }) {
+  switch (mode) {
+    case 'transit':
+      return <BusFront className={`${className} text-amber-300`} />;
+    case 'rail':
+      return <TrainFront className={`${className} text-emerald-300`} />;
+    case 'walking':
+      return <Footprints className={`${className} text-sky-300`} />;
+    case 'free-curve':
+      return <Sparkles className={`${className} text-pink-300`} />;
+    case 'road':
+    default:
+      return <RouteIcon className={`${className} text-amber-200`} />;
+  }
+}
+
 export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   nodes,
   routes,
   selectedNodeId,
   selectedRouteId,
   globalSmoothness,
-  mapboxToken,
+  daysOverride,
+  colorByDay,
   onSelectNode,
   onSelectRoute,
-  onAddNodeFromSearch,
   onUpdateNode,
   onDeleteNode,
   onFlyToNode,
@@ -71,106 +92,84 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   onDeleteRoute,
   onRefetchAllRoutes,
 }) => {
-  const [activeTab, setActiveTab] = useState<'nodes' | 'routes'>('nodes');
-  const [query, setQuery] = useState('');
-  const [searching, setSearching] = useState(false);
-  const [results, setResults] = useState<SearchResult[]>([]);
-  const [addTier, setAddTier] = useState<'major' | 'minor'>('major');
+  const [activeTab, setActiveTab] = useState<'nodes' | 'routes'>('routes');
 
-  const nodeMap = new Map(nodes.map((n) => [n.id, n]));
+  const nodeMap = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
   const selectedNode = selectedNodeId ? nodeMap.get(selectedNodeId) ?? null : null;
   const selectedRoute = selectedRouteId
     ? routes.find((r) => r.id === selectedRouteId) ?? null
     : null;
 
-  const handleSearch = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!query.trim()) return;
-    setSearching(true);
-    try {
-      const list = await searchPlaces(query, mapboxToken);
-      setResults(list);
-    } finally {
-      setSearching(false);
-    }
-  };
+  const stats = useMemo(
+    () => computeTripStats(nodes, routes, daysOverride),
+    [nodes, routes, daysOverride]
+  );
 
   return (
-    <aside className="w-[296px] h-full bg-[#111114] border-r border-zinc-800/80 flex flex-col shrink-0 z-10">
-      {/* Place Search Box */}
-      <div className="p-3 border-b border-zinc-800/80">
-        <form onSubmit={handleSearch} className="relative">
-          <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2" />
-          <input
-            type="text"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="搜索地名添加（如 金沢 / Kyoto）"
-            className="w-full bg-zinc-900/90 border border-zinc-800 rounded-lg pl-8 pr-14 py-2 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-amber-300/60 transition"
-          />
-          <button
-            type="submit"
-            disabled={searching}
-            className="absolute right-1.5 top-1/2 -translate-y-1/2 px-2 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-[11px] text-zinc-200 transition"
-          >
-            {searching ? <Loader2 className="w-3 h-3 animate-spin" /> : '搜索'}
-          </button>
-        </form>
+    <aside className="w-[304px] h-full bg-[#111114] border-r border-zinc-800/80 flex flex-col shrink-0 z-10">
+      {/* Trip Summary Header Card (Days + Total Distance + Per-Day Breakdown) */}
+      <div className="p-3 border-b border-zinc-800/80 bg-zinc-950/60 space-y-2">
+        <div className="grid grid-cols-3 gap-1.5 text-center">
+          <div className="bg-zinc-900/90 border border-zinc-800/80 rounded-lg py-1.5 px-1">
+            <div className="text-[10px] text-zinc-500 flex items-center justify-center gap-1">
+              <CalendarDays className="w-3 h-3 text-amber-300/80" />
+              <span>行程天数</span>
+            </div>
+            <div className="text-sm font-semibold text-amber-100 mt-0.5">
+              {stats.totalDays} <span className="text-[10px] font-normal text-zinc-400">天</span>
+            </div>
+          </div>
 
-        {/* Tier switch for search-added nodes */}
-        <div className="flex items-center justify-between mt-2 text-[11px] text-zinc-400">
-          <span>搜索落点等级</span>
-          <div className="flex items-center gap-1 bg-zinc-900 rounded-md p-0.5 border border-zinc-800/80">
-            <button
-              type="button"
-              onClick={() => setAddTier('major')}
-              className={`px-2 py-0.5 rounded text-[11px] transition ${
-                addTier === 'major'
-                  ? 'bg-amber-300/20 text-amber-200 font-medium'
-                  : 'text-zinc-400 hover:text-zinc-200'
-              }`}
-            >
-              主要
-            </button>
-            <button
-              type="button"
-              onClick={() => setAddTier('minor')}
-              className={`px-2 py-0.5 rounded text-[11px] transition ${
-                addTier === 'minor'
-                  ? 'bg-zinc-700/80 text-zinc-100 font-medium'
-                  : 'text-zinc-400 hover:text-zinc-200'
-              }`}
-            >
-              次要
-            </button>
+          <div className="bg-zinc-900/90 border border-zinc-800/80 rounded-lg py-1.5 px-1">
+            <div className="text-[10px] text-zinc-500 flex items-center justify-center gap-1">
+              <Milestone className="w-3 h-3 text-amber-300/80" />
+              <span>总里程</span>
+            </div>
+            <div className="text-sm font-semibold text-amber-100 mt-0.5 truncate">
+              {stats.totalDistanceKm < 20
+                ? stats.totalDistanceKm.toFixed(1)
+                : Math.round(stats.totalDistanceKm)}{' '}
+              <span className="text-[10px] font-normal text-zinc-400">km</span>
+            </div>
+          </div>
+
+          <div className="bg-zinc-900/90 border border-zinc-800/80 rounded-lg py-1.5 px-1">
+            <div className="text-[10px] text-zinc-500 flex items-center justify-center gap-1">
+              <MapPin className="w-3 h-3 text-amber-300/80" />
+              <span>目的地</span>
+            </div>
+            <div className="text-sm font-semibold text-zinc-100 mt-0.5">
+              {stats.stopCount} <span className="text-[10px] font-normal text-zinc-400">站</span>
+            </div>
           </div>
         </div>
 
-        {/* Search Results Dropdown */}
-        {results.length > 0 && (
-          <div className="mt-2 max-h-48 overflow-y-auto rounded-lg border border-zinc-800 bg-zinc-950 divide-y divide-zinc-800/70">
-            {results.map((r) => (
-              <button
-                key={r.id}
-                onClick={() => {
-                  onAddNodeFromSearch(r, addTier);
-                  setResults([]);
-                  setQuery('');
-                }}
-                className="w-full text-left px-2.5 py-2 hover:bg-zinc-800/70 transition flex items-start gap-2"
-              >
-                <Plus className="w-3.5 h-3.5 text-amber-300 shrink-0 mt-0.5" />
-                <div className="min-w-0">
-                  <div className="text-xs text-zinc-100 font-medium truncate">{r.name}</div>
-                  <div className="text-[10px] text-zinc-500 truncate">{r.displayName}</div>
-                </div>
-              </button>
-            ))}
+        {/* Per-day distance pills */}
+        {stats.dayBreakdown.length > 0 && (
+          <div className="flex flex-wrap gap-1 pt-0.5">
+            {stats.dayBreakdown.map((d) => {
+              const col = DAY_PALETTE[(d.day - 1) % DAY_PALETTE.length].stroke;
+              return (
+                <span
+                  key={d.day}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-zinc-900 border border-zinc-800 text-[10px] text-zinc-300"
+                >
+                  {colorByDay && (
+                    <span
+                      className="w-1.5 h-1.5 rounded-full shrink-0"
+                      style={{ background: col }}
+                    />
+                  )}
+                  <span className="text-amber-200/90 font-medium">D{d.day}</span>
+                  <span className="text-zinc-400">{formatDistanceCompact(d.distanceKm)}</span>
+                </span>
+              );
+            })}
           </div>
         )}
       </div>
 
-      {/* Tabs: Destinations vs Routes */}
+      {/* Tabs */}
       <div className="grid grid-cols-2 border-b border-zinc-800/80 text-xs">
         <button
           onClick={() => setActiveTab('nodes')}
@@ -196,16 +195,15 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
         </button>
       </div>
 
-      {/* Selected Item Quick Inspector */}
+      {/* Selected Node Inspector */}
       {selectedNode && (
-        <div className="p-3 bg-zinc-900/65 border-b border-zinc-800 space-y-2.5">
+        <div className="p-3 bg-zinc-900/70 border-b border-zinc-800 space-y-2.5">
           <div className="flex items-center justify-between">
             <span className="text-[11px] font-medium text-amber-200/90">编辑选中目的地</span>
             <div className="flex items-center gap-1">
               <button
                 onClick={() => onStartConnectFrom(selectedNode.id)}
                 className="px-2 py-0.5 rounded bg-amber-300/15 hover:bg-amber-300/25 text-amber-200 text-[11px] transition"
-                title="从此站出发连线到另一站"
               >
                 从此连线
               </button>
@@ -237,7 +235,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
               }`}
             >
               <Star className="w-3 h-3 fill-current" />
-              主要目的地
+              主要
             </button>
             <button
               onClick={() => onUpdateNode(selectedNode.id, { tier: 'minor' })}
@@ -248,15 +246,57 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
               }`}
             >
               <Circle className="w-2.5 h-2.5 fill-current" />
-              次要目的地
+              次要
             </button>
+            <select
+              value={selectedNode.day ?? ''}
+              onChange={(e) =>
+                onUpdateNode(selectedNode.id, {
+                  day: e.target.value ? parseInt(e.target.value, 10) : undefined,
+                })
+              }
+              className="bg-zinc-950 border border-zinc-800 rounded-md px-2 py-1 text-xs text-zinc-200 focus:outline-none focus:border-amber-300/60"
+            >
+              <option value="">不限天</option>
+              {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((d) => (
+                <option key={d} value={d}>
+                  Day {d}
+                </option>
+              ))}
+            </select>
           </div>
 
-          {/* 8-direction label placement */}
+          <div className="grid grid-cols-2 gap-1.5 text-[10px] text-zinc-400">
+            <label className="flex items-center gap-1 bg-zinc-950 border border-zinc-800/80 rounded px-2 py-1">
+              <span className="text-zinc-500">纬</span>
+              <input
+                type="number"
+                step="0.0005"
+                value={Number(selectedNode.lat.toFixed(5))}
+                onChange={(e) => {
+                  const v = parseFloat(e.target.value);
+                  if (!Number.isNaN(v)) onUpdateNode(selectedNode.id, { lat: v });
+                }}
+                className="w-full bg-transparent text-zinc-200 font-mono focus:outline-none"
+              />
+            </label>
+            <label className="flex items-center gap-1 bg-zinc-950 border border-zinc-800/80 rounded px-2 py-1">
+              <span className="text-zinc-500">经</span>
+              <input
+                type="number"
+                step="0.0005"
+                value={Number(selectedNode.lng.toFixed(5))}
+                onChange={(e) => {
+                  const v = parseFloat(e.target.value);
+                  if (!Number.isNaN(v)) onUpdateNode(selectedNode.id, { lng: v });
+                }}
+                className="w-full bg-transparent text-zinc-200 font-mono focus:outline-none"
+              />
+            </label>
+          </div>
+
           <div>
-            <div className="text-[10px] text-zinc-400 mb-1 flex items-center justify-between">
-              <span>标签方位（也可直接在地图拖动文字）</span>
-            </div>
+            <div className="text-[10px] text-zinc-400 mb-1">标签方位（或直接拖动地图文字）</div>
             <div className="grid grid-cols-8 gap-1">
               {DIRECTIONS.map((d) => (
                 <button
@@ -267,10 +307,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                       d.dir,
                       selectedNode.tier === 'major'
                     );
-                    onUpdateNode(selectedNode.id, {
-                      labelOffset: offset,
-                      labelAnchor: anchor,
-                    });
+                    onUpdateNode(selectedNode.id, { labelOffset: offset, labelAnchor: anchor });
                   }}
                   className="py-1 rounded bg-zinc-950 hover:bg-zinc-800 border border-zinc-800 text-xs text-zinc-300 hover:text-amber-200 transition"
                 >
@@ -282,13 +319,24 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
         </div>
       )}
 
+      {/* Selected Route Inspector */}
       {selectedRoute && (
-        <div className="p-3 bg-zinc-900/65 border-b border-zinc-800 space-y-2.5">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-medium text-sky-300 truncate pr-2">
-              {nodeMap.get(selectedRoute.fromId)?.name ?? '?'} →{' '}
-              {nodeMap.get(selectedRoute.toId)?.name ?? '?'}
-            </span>
+        <div className="p-3 bg-zinc-900/70 border-b border-zinc-800 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-[11px] font-medium text-sky-300 truncate">
+                {nodeMap.get(selectedRoute.fromId)?.name ?? '?'} →{' '}
+                {nodeMap.get(selectedRoute.toId)?.name ?? '?'}
+              </div>
+              <div className="text-[10px] text-zinc-400 flex items-center gap-2 mt-0.5">
+                <span>{formatDistance(getEdgeDistanceKm(selectedRoute, nodeMap), 'zh')}</span>
+                {selectedRoute.transitSummary && (
+                  <span className="px-1.5 py-0.2 rounded bg-amber-300/15 text-amber-200 font-mono">
+                    {selectedRoute.transitSummary}
+                  </span>
+                )}
+              </div>
+            </div>
             <button
               onClick={() => onDeleteRoute(selectedRoute.id)}
               className="p-1 rounded hover:bg-red-500/20 text-zinc-400 hover:text-red-300 transition shrink-0"
@@ -298,40 +346,56 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
             </button>
           </div>
 
-          {/* Mode Toggle: Road vs Free Curve */}
-          <div className="grid grid-cols-2 gap-1.5">
-            {(['road', 'free-curve'] as RouteMode[]).map((mode) => (
+          {/* 5-Mode Selector */}
+          <div className="grid grid-cols-3 gap-1">
+            {ALL_MODES.map((mode) => (
               <button
                 key={mode}
                 onClick={() =>
                   onUpdateRoute(
                     selectedRoute.id,
-                    { mode },
-                    mode === 'road' && selectedRoute.rawCoords.length < 2
+                    { mode, transitSummary: undefined },
+                    mode !== 'free-curve'
                   )
                 }
-                className={`py-1.5 rounded-md text-xs flex items-center justify-center gap-1 border transition ${
+                className={`py-1.5 px-1 rounded-md text-[11px] flex items-center justify-center gap-1 border transition ${
                   selectedRoute.mode === mode
-                    ? 'bg-amber-300/20 border-amber-300/60 text-amber-100'
+                    ? 'bg-amber-300/20 border-amber-300/60 text-amber-100 font-medium'
                     : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:text-zinc-200'
                 }`}
+                title={ROUTE_MODE_META[mode].description}
               >
-                {mode === 'road' ? (
-                  <>
-                    <RouteIcon className="w-3 h-3" />
-                    真实公路
-                  </>
-                ) : (
-                  <>
-                    <Sparkles className="w-3 h-3" />
-                    自由贝塞尔
-                  </>
-                )}
+                <ModeIcon mode={mode} className="w-3 h-3 shrink-0" />
+                <span className="truncate">{ROUTE_MODE_META[mode].shortLabel}</span>
               </button>
             ))}
+
+            {/* Day picker right in grid */}
+            <select
+              value={selectedRoute.day ?? ''}
+              onChange={(e) =>
+                onUpdateRoute(selectedRoute.id, {
+                  day: e.target.value ? parseInt(e.target.value, 10) : undefined,
+                })
+              }
+              className="bg-zinc-950 border border-zinc-800 rounded-md px-1.5 py-1 text-[11px] text-amber-100 focus:outline-none focus:border-amber-300/60"
+            >
+              <option value="">不限天</option>
+              {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((d) => (
+                <option key={d} value={d}>
+                  Day {d}
+                </option>
+              ))}
+            </select>
           </div>
 
-          {selectedRoute.mode === 'road' ? (
+          {selectedRoute.error && (
+            <div className="text-[10px] text-amber-300/80 bg-amber-500/10 border border-amber-400/20 rounded px-2 py-1">
+              {selectedRoute.error}
+            </div>
+          )}
+
+          {selectedRoute.mode !== 'free-curve' ? (
             <div className="space-y-1">
               <div className="flex items-center justify-between text-[11px] text-zinc-400">
                 <span>单段有机平滑度</span>
@@ -354,7 +418,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
           ) : (
             <div className="space-y-1">
               <div className="flex items-center justify-between text-[11px] text-zinc-400">
-                <span>弧度弯曲（无途径点时）</span>
+                <span>弧度弯曲</span>
                 <span className="font-mono text-zinc-200">
                   {(selectedRoute.curveArch ?? 0.16).toFixed(2)}
                 </span>
@@ -381,7 +445,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                   onUpdateRoute(
                     selectedRoute.id,
                     { viaPoints: [] },
-                    selectedRoute.mode === 'road'
+                    selectedRoute.mode !== 'free-curve'
                   )
                 }
                 className="text-amber-300/80 hover:text-amber-200"
@@ -401,7 +465,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
               <Compass className="w-6 h-6 mx-auto text-zinc-600" />
               <p>暂无目的地</p>
               <p className="text-[11px] text-zinc-600">
-                可在上方搜索地名，或选择底部「地图打点」直接点击地图
+                在地图顶部搜索地铁站 / 景点，或点击底部「打点」落点
               </p>
             </div>
           ) : (
@@ -431,11 +495,18 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                     />
                     <span
                       className={`truncate ${
-                        node.tier === 'major' ? 'text-xs font-medium text-white' : 'text-xs text-zinc-300'
+                        node.tier === 'major'
+                          ? 'text-xs font-medium text-white'
+                          : 'text-xs text-zinc-300'
                       }`}
                     >
                       {node.name}
                     </span>
+                    {node.day && (
+                      <span className="text-[10px] px-1 py-0.2 rounded bg-zinc-800/90 text-zinc-400 shrink-0">
+                        D{node.day}
+                      </span>
+                    )}
                   </div>
 
                   <div className="flex items-center gap-1">
@@ -451,7 +522,6 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                           ? 'bg-amber-300/20 text-amber-200'
                           : 'bg-zinc-800/80 text-zinc-400 hover:text-zinc-200'
                       }`}
-                      title="点击切换主要/次要"
                     >
                       {node.tier === 'major' ? '主要' : '次要'}
                     </button>
@@ -461,7 +531,6 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                         onDeleteNode(node.id);
                       }}
                       className="opacity-0 group-hover:opacity-100 p-1 rounded hover:bg-red-500/20 text-zinc-500 hover:text-red-300 transition"
-                      title="删除"
                     >
                       <Trash2 className="w-3 h-3" />
                     </button>
@@ -479,7 +548,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                   className="flex items-center gap-1 text-[11px] text-zinc-400 hover:text-amber-200 transition"
                 >
                   <RefreshCw className="w-3 h-3" />
-                  <span>重新获取全部道路轨迹</span>
+                  <span>重新规划全部轨迹</span>
                 </button>
               </div>
             )}
@@ -488,7 +557,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                 <RouteIcon className="w-6 h-6 mx-auto text-zinc-600" />
                 <p>暂无连线</p>
                 <p className="text-[11px] text-zinc-600">
-                  切换底部「连接路线」模式，依次点击两个站点即可生成有机路线
+                  点击底部「连线」并选择公交/铁路/步行/公路，依次点击两站即可
                 </p>
               </div>
             ) : (
@@ -496,6 +565,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                 const from = nodeMap.get(edge.fromId);
                 const to = nodeMap.get(edge.toId);
                 const selected = edge.id === selectedRouteId;
+                const distKm = getEdgeDistanceKm(edge, nodeMap);
                 return (
                   <div
                     key={edge.id}
@@ -512,21 +582,32 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                     <div className="flex items-center gap-2 min-w-0">
                       {edge.loading ? (
                         <Loader2 className="w-3.5 h-3.5 text-amber-300 animate-spin shrink-0" />
-                      ) : edge.mode === 'road' ? (
-                        <RouteIcon className="w-3.5 h-3.5 text-amber-300/85 shrink-0" />
                       ) : (
-                        <Sparkles className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+                        <ModeIcon mode={edge.mode} className="w-3.5 h-3.5 shrink-0" />
                       )}
-                      <span className="text-xs truncate">
-                        {from?.name ?? '?'} → {to?.name ?? '?'}
-                      </span>
+                      <div className="min-w-0">
+                        <div className="text-xs truncate">
+                          {from?.name ?? '?'} → {to?.name ?? '?'}
+                        </div>
+                        <div className="flex items-center gap-1.5 text-[10px] text-zinc-500 mt-0.5">
+                          {edge.day && (
+                            <span className="text-amber-200/80 font-medium">D{edge.day}</span>
+                          )}
+                          <span>{formatDistanceCompact(distKm)}</span>
+                          {edge.transitSummary && (
+                            <span className="px-1 rounded bg-zinc-800 text-zinc-300 font-mono truncate max-w-[90px]">
+                              {edge.transitSummary}
+                            </span>
+                          )}
+                        </div>
+                      </div>
                     </div>
                     <button
                       onClick={(e) => {
                         e.stopPropagation();
                         onDeleteRoute(edge.id);
                       }}
-                      className="opacity-0 group-hover:opacity-100 p-1 rounded hover:bg-red-500/20 text-zinc-500 hover:text-red-300 transition"
+                      className="opacity-0 group-hover:opacity-100 p-1 rounded hover:bg-red-500/20 text-zinc-500 hover:text-red-300 transition shrink-0"
                     >
                       <Trash2 className="w-3 h-3" />
                     </button>

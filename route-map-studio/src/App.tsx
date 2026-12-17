@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type maplibregl from 'maplibre-gl';
 import type {
   LngLat,
+  MapHudConfig,
   MapNode,
   ProjectData,
   RouteEdge,
@@ -10,15 +11,21 @@ import type {
   StyleConfig,
   ToolMode,
 } from './types';
-import { createHokurikuSample, DEFAULT_STYLE } from './presets/hokurikuSample';
-import { fetchRoadGeometry } from './engine/routing';
+import {
+  createHongKongSample,
+  createHokurikuSample,
+  DEFAULT_HUD,
+  DEFAULT_STYLE,
+} from './presets/samples';
+import { fetchMultiModalRoute } from './engine/routing';
+import { reverseGeocode } from './engine/geocoding';
 import { exportHighResPng, exportLayeredSvg, type CropRect } from './engine/exporter';
 import { TopBar } from './components/TopBar';
 import { LeftSidebar } from './components/LeftSidebar';
 import { MapCanvas } from './components/MapCanvas';
 import { RightPanel } from './components/RightPanel';
 
-const STORAGE_KEY = 'routemap-studio-project-v1';
+const STORAGE_KEY = 'routemap-studio-v2-project';
 
 function uid(prefix: string): string {
   return `${prefix}-${Math.random().toString(36).slice(2, 9)}`;
@@ -29,17 +36,22 @@ function loadInitialProject(): ProjectData {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as ProjectData;
-      if (parsed && parsed.version === 1 && Array.isArray(parsed.nodes)) {
+      if (parsed && Array.isArray(parsed.nodes)) {
         return {
           ...parsed,
-          style: { ...DEFAULT_STYLE, ...parsed.style },
+          version: 2,
+          style: {
+            ...DEFAULT_STYLE,
+            ...parsed.style,
+            hud: { ...DEFAULT_HUD, ...(parsed.style?.hud ?? {}) },
+          },
         };
       }
     }
   } catch {
     // ignore corrupt storage
   }
-  return createHokurikuSample();
+  return createHongKongSample();
 }
 
 export default function App() {
@@ -52,7 +64,7 @@ export default function App() {
   const [viewport, setViewport] = useState(initialRef.current.viewport);
 
   const [toolMode, setToolMode] = useState<ToolMode>('select');
-  const [defaultRouteMode, setDefaultRouteMode] = useState<RouteMode>('road');
+  const [defaultRouteMode, setDefaultRouteMode] = useState<RouteMode>('transit');
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [selectedRouteId, setSelectedRouteId] = useState<string | null>(null);
   const [connectFromId, setConnectFromId] = useState<string | null>(null);
@@ -74,7 +86,7 @@ export default function App() {
     setToast(msg);
     window.setTimeout(() => {
       setToast((curr) => (curr === msg ? null : curr));
-    }, 2600);
+    }, 2800);
   }, []);
 
   const pushUndo = useCallback(() => {
@@ -97,11 +109,11 @@ export default function App() {
     });
   }, []);
 
-  // Persist to localStorage (debounced)
+  // Persist to localStorage
   useEffect(() => {
     const timer = window.setTimeout(() => {
       const payload: ProjectData = {
-        version: 1,
+        version: 2,
         title,
         viewport,
         nodes,
@@ -111,21 +123,22 @@ export default function App() {
       try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
       } catch {
-        // quota exceeded, ignore
+        // ignore quota exceeded
       }
     }, 400);
     return () => window.clearTimeout(timer);
   }, [title, viewport, nodes, routes, styleConfig]);
 
-  // Fetch road geometry for a single edge
-  const hydrateEdgeRoad = useCallback(
-    async (edgeId: string, customWaypoints?: LngLat[]) => {
+  // Fetch multi-modal geometry for a single route edge
+  const hydrateEdgeRoute = useCallback(
+    async (edgeId: string, overrideMode?: RouteMode, customWaypoints?: LngLat[]) => {
       const edge = routesRef.current.find((r) => r.id === edgeId);
       if (!edge) return;
       const from = nodesRef.current.find((n) => n.id === edge.fromId);
       const to = nodesRef.current.find((n) => n.id === edge.toId);
       if (!from || !to) return;
 
+      const mode = overrideMode ?? edge.mode;
       const waypoints: LngLat[] = customWaypoints ?? [
         [from.lng, from.lat],
         ...edge.viaPoints,
@@ -136,7 +149,7 @@ export default function App() {
         prev.map((r) => (r.id === edgeId ? { ...r, loading: true, error: undefined } : r))
       );
 
-      const res = await fetchRoadGeometry(waypoints, styleRef.current.mapboxToken);
+      const res = await fetchMultiModalRoute(mode, waypoints, styleRef.current.mapboxToken);
 
       setRoutes((prev) =>
         prev.map((r) =>
@@ -144,6 +157,8 @@ export default function App() {
             ? {
                 ...r,
                 rawCoords: res.coords,
+                distanceKm: res.distanceKm,
+                transitSummary: res.transitSummary,
                 loading: false,
                 error: res.error,
               }
@@ -154,11 +169,11 @@ export default function App() {
     []
   );
 
-  // Hydrate all road routes lacking cached geometry (with gentle concurrency = 3)
+  // Hydrate all routed edges lacking cached geometry (concurrency = 3)
   const hydrateMissingRoutes = useCallback(
     async (targetRoutes?: RouteEdge[], forceAll = false) => {
       const list = (targetRoutes ?? routesRef.current).filter(
-        (r) => r.mode === 'road' && (forceAll || r.rawCoords.length < 2)
+        (r) => r.mode !== 'free-curve' && (forceAll || r.rawCoords.length < 2)
       );
       if (list.length === 0) return;
 
@@ -167,15 +182,14 @@ export default function App() {
         while (queue.length > 0) {
           const item = queue.shift();
           if (!item) break;
-          await hydrateEdgeRoad(item.id);
+          await hydrateEdgeRoute(item.id, item.mode);
         }
       });
       await Promise.all(workers);
     },
-    [hydrateEdgeRoad]
+    [hydrateEdgeRoute]
   );
 
-  // On initial mount, hydrate any road edges that don't yet have cached geometry
   useEffect(() => {
     const timer = window.setTimeout(() => {
       hydrateMissingRoutes();
@@ -187,7 +201,7 @@ export default function App() {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
-      const isInput = tag === 'INPUT' || tag === 'TEXTAREA';
+      const isInput = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
 
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z' && !isInput) {
         e.preventDefault();
@@ -223,13 +237,15 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [handleUndo, pushUndo, selectedNodeId, selectedRouteId]);
 
-  // Node Actions
+  // Map click add node + automatic reverse geocoding for accurate place naming
   const handleMapClickAddNode = useCallback(
     (lng: number, lat: number) => {
       pushUndo();
+      const id = uid('n');
+      const fallbackName = `站点 ${nodesRef.current.length + 1}`;
       const newNode: MapNode = {
-        id: uid('n'),
-        name: `站点 ${nodesRef.current.length + 1}`,
+        id,
+        name: fallbackName,
         lng,
         lat,
         tier: 'minor',
@@ -237,8 +253,16 @@ export default function App() {
         labelAnchor: 'start',
       };
       setNodes((prev) => [...prev, newNode]);
-      setSelectedNodeId(newNode.id);
+      setSelectedNodeId(id);
       setSelectedRouteId(null);
+
+      // Auto reverse geocode in background
+      reverseGeocode(lng, lat).then((detected) => {
+        if (!detected) return;
+        setNodes((prev) =>
+          prev.map((n) => (n.id === id && n.name === fallbackName ? { ...n, name: detected } : n))
+        );
+      });
     },
     [pushUndo]
   );
@@ -260,10 +284,10 @@ export default function App() {
       setSelectedRouteId(null);
       mapRef.current?.flyTo({
         center: [result.lng, result.lat],
-        zoom: Math.max(mapRef.current.getZoom(), 7.5),
+        zoom: Math.max(mapRef.current.getZoom(), 11.5),
         duration: 650,
       });
-      showToast(`已添加「${result.name}」`);
+      showToast(`已标记${tier === 'major' ? '主要' : '次要'}目的地「${result.name}」`);
     },
     [pushUndo, showToast]
   );
@@ -288,7 +312,7 @@ export default function App() {
       setNodes((prev) => prev.map((n) => (n.id === nodeId ? { ...n, lng, lat } : n)));
       if (commit) {
         const affected = routesRef.current.filter(
-          (r) => r.mode === 'road' && (r.fromId === nodeId || r.toId === nodeId)
+          (r) => r.mode !== 'free-curve' && (r.fromId === nodeId || r.toId === nodeId)
         );
         affected.forEach((r) => {
           const from =
@@ -300,12 +324,12 @@ export default function App() {
               ? { lng, lat }
               : nodesRef.current.find((n) => n.id === r.toId);
           if (from && to) {
-            hydrateEdgeRoad(r.id, [[from.lng, from.lat], ...r.viaPoints, [to.lng, to.lat]]);
+            hydrateEdgeRoute(r.id, r.mode, [[from.lng, from.lat], ...r.viaPoints, [to.lng, to.lat]]);
           }
         });
       }
     },
-    [hydrateEdgeRoad]
+    [hydrateEdgeRoute]
   );
 
   const handleUpdateNodeLabelOffset = useCallback(
@@ -319,7 +343,7 @@ export default function App() {
     []
   );
 
-  // Route Actions
+  // Route creation & editing
   const createConnection = useCallback(
     (fromId: string, toId: string) => {
       if (fromId === toId) return;
@@ -334,34 +358,35 @@ export default function App() {
       }
       pushUndo();
       const id = uid('r');
+      const fromNode = nodesRef.current.find((n) => n.id === fromId);
+      const toNode = nodesRef.current.find((n) => n.id === toId);
+      const inheritedDay = toNode?.day ?? fromNode?.day;
+
       const newEdge: RouteEdge = {
         id,
         fromId,
         toId,
         mode: defaultRouteMode,
+        day: inheritedDay,
         viaPoints: [],
         rawCoords: [],
-        curveArch: defaultRouteMode === 'free-curve' ? 0.16 : undefined,
-        loading: defaultRouteMode === 'road',
+        curveArch: defaultRouteMode === 'free-curve' ? 0.18 : undefined,
+        loading: defaultRouteMode !== 'free-curve',
       };
       setRoutes((prev) => [...prev, newEdge]);
       setSelectedRouteId(id);
       setSelectedNodeId(null);
 
-      if (defaultRouteMode === 'road') {
-        const from = nodesRef.current.find((n) => n.id === fromId);
-        const to = nodesRef.current.find((n) => n.id === toId);
-        if (from && to) {
-          window.setTimeout(() => {
-            hydrateEdgeRoad(id, [
-              [from.lng, from.lat],
-              [to.lng, to.lat],
-            ]);
-          }, 0);
-        }
+      if (defaultRouteMode !== 'free-curve' && fromNode && toNode) {
+        window.setTimeout(() => {
+          hydrateEdgeRoute(id, defaultRouteMode, [
+            [fromNode.lng, fromNode.lat],
+            [toNode.lng, toNode.lat],
+          ]);
+        }, 0);
       }
     },
-    [defaultRouteMode, hydrateEdgeRoad, pushUndo, showToast]
+    [defaultRouteMode, hydrateEdgeRoute, pushUndo, showToast]
   );
 
   const handleNodeClickInConnectMode = useCallback(
@@ -373,7 +398,6 @@ export default function App() {
         setConnectFromId(null);
       } else {
         createConnection(connectFromId, nodeId);
-        // Chain connect smoothly from the newly reached node
         setConnectFromId(nodeId);
       }
     },
@@ -381,13 +405,13 @@ export default function App() {
   );
 
   const handleUpdateRoute = useCallback(
-    (id: string, patch: Partial<RouteEdge>, refetchRoad = false) => {
+    (id: string, patch: Partial<RouteEdge>, refetch = false) => {
       setRoutes((prev) => prev.map((r) => (r.id === id ? { ...r, ...patch } : r)));
-      if (refetchRoad) {
-        window.setTimeout(() => hydrateEdgeRoad(id), 0);
+      if (refetch) {
+        window.setTimeout(() => hydrateEdgeRoute(id, patch.mode), 0);
       }
     },
-    [hydrateEdgeRoad]
+    [hydrateEdgeRoute]
   );
 
   const handleDeleteRoute = useCallback(
@@ -401,39 +425,34 @@ export default function App() {
 
   const handleInsertViaPoint = useCallback(
     (routeId: string, insertIndex: number, lngLat: LngLat) => {
+      const existing = routesRef.current.find((r) => r.id === routeId);
+      if (!existing) return;
       pushUndo();
-      let updatedVia: LngLat[] = [];
-      let isRoad = false;
-      let fromId = '';
-      let toId = '';
+      const nextVia = [...existing.viaPoints];
+      nextVia.splice(insertIndex, 0, lngLat);
 
       setRoutes((prev) =>
-        prev.map((r) => {
-          if (r.id !== routeId) return r;
-          const nextVia = [...r.viaPoints];
-          nextVia.splice(insertIndex, 0, lngLat);
-          updatedVia = nextVia;
-          isRoad = r.mode === 'road';
-          fromId = r.fromId;
-          toId = r.toId;
-          return { ...r, viaPoints: nextVia };
-        })
+        prev.map((r) => (r.id === routeId ? { ...r, viaPoints: nextVia } : r))
       );
       setSelectedRouteId(routeId);
       setSelectedNodeId(null);
 
-      if (isRoad) {
-        const from = nodesRef.current.find((n) => n.id === fromId);
-        const to = nodesRef.current.find((n) => n.id === toId);
+      if (existing.mode !== 'free-curve') {
+        const from = nodesRef.current.find((n) => n.id === existing.fromId);
+        const to = nodesRef.current.find((n) => n.id === existing.toId);
         if (from && to) {
           window.setTimeout(() => {
-            hydrateEdgeRoad(routeId, [[from.lng, from.lat], ...updatedVia, [to.lng, to.lat]]);
+            hydrateEdgeRoute(routeId, existing.mode, [
+              [from.lng, from.lat],
+              ...nextVia,
+              [to.lng, to.lat],
+            ]);
           }, 0);
         }
       }
       showToast('已插入控制点，可拖动塑形（右键删除）');
     },
-    [hydrateEdgeRoad, pushUndo, showToast]
+    [hydrateEdgeRoute, pushUndo, showToast]
   );
 
   const handleMoveViaPoint = useCallback(
@@ -451,73 +470,73 @@ export default function App() {
         })
       );
 
-      if (commit && targetEdge && targetEdge.mode === 'road') {
+      if (commit && targetEdge && targetEdge.mode !== 'free-curve') {
         const from = nodesRef.current.find((n) => n.id === targetEdge!.fromId);
         const to = nodesRef.current.find((n) => n.id === targetEdge!.toId);
         if (from && to) {
-          hydrateEdgeRoad(routeId, [[from.lng, from.lat], ...updatedVia, [to.lng, to.lat]]);
+          hydrateEdgeRoute(routeId, targetEdge.mode, [
+            [from.lng, from.lat],
+            ...updatedVia,
+            [to.lng, to.lat],
+          ]);
         }
       }
     },
-    [hydrateEdgeRoad]
+    [hydrateEdgeRoute]
   );
 
   const handleRemoveViaPoint = useCallback(
     (routeId: string, viaIndex: number) => {
+      const existing = routesRef.current.find((r) => r.id === routeId);
+      if (!existing) return;
       pushUndo();
-      let updatedVia: LngLat[] = [];
-      let isRoad = false;
-      let fromId = '';
-      let toId = '';
+      const nextVia = existing.viaPoints.filter((_, idx) => idx !== viaIndex);
 
       setRoutes((prev) =>
-        prev.map((r) => {
-          if (r.id !== routeId) return r;
-          const nextVia = r.viaPoints.filter((_, idx) => idx !== viaIndex);
-          updatedVia = nextVia;
-          isRoad = r.mode === 'road';
-          fromId = r.fromId;
-          toId = r.toId;
-          return { ...r, viaPoints: nextVia };
-        })
+        prev.map((r) => (r.id === routeId ? { ...r, viaPoints: nextVia } : r))
       );
 
-      if (isRoad) {
-        const from = nodesRef.current.find((n) => n.id === fromId);
-        const to = nodesRef.current.find((n) => n.id === toId);
+      if (existing.mode !== 'free-curve') {
+        const from = nodesRef.current.find((n) => n.id === existing.fromId);
+        const to = nodesRef.current.find((n) => n.id === existing.toId);
         if (from && to) {
           window.setTimeout(() => {
-            hydrateEdgeRoad(routeId, [[from.lng, from.lat], ...updatedVia, [to.lng, to.lat]]);
+            hydrateEdgeRoute(routeId, existing.mode, [
+              [from.lng, from.lat],
+              ...nextVia,
+              [to.lng, to.lat],
+            ]);
           }, 0);
         }
       }
     },
-    [hydrateEdgeRoad, pushUndo]
+    [hydrateEdgeRoute, pushUndo]
   );
 
-  // Project Load / Save / Reset
-  const handleLoadSample = useCallback(() => {
-    pushUndo();
-    const sample = createHokurikuSample();
-    setTitle(sample.title);
-    setNodes(sample.nodes);
-    setRoutes(sample.routes);
-    setStyleConfig((prev) => ({
-      ...sample.style,
-      mapboxToken: prev.mapboxToken,
-      basemapProvider: prev.basemapProvider,
-    }));
-    setSelectedNodeId(null);
-    setSelectedRouteId(null);
-    setConnectFromId(null);
-    mapRef.current?.flyTo({
-      center: sample.viewport.center,
-      zoom: sample.viewport.zoom,
-      duration: 750,
-    });
-    window.setTimeout(() => hydrateMissingRoutes(sample.routes, true), 150);
-    showToast('已载入北陆示例路线，正在获取真实公路曲线…');
-  }, [hydrateMissingRoutes, pushUndo, showToast]);
+  const applySampleProject = useCallback(
+    (sample: ProjectData, toastMsg: string) => {
+      pushUndo();
+      setTitle(sample.title);
+      setNodes(sample.nodes);
+      setRoutes(sample.routes);
+      setStyleConfig((prev) => ({
+        ...sample.style,
+        mapboxToken: prev.mapboxToken,
+        basemapProvider: prev.basemapProvider,
+      }));
+      setSelectedNodeId(null);
+      setSelectedRouteId(null);
+      setConnectFromId(null);
+      mapRef.current?.flyTo({
+        center: sample.viewport.center,
+        zoom: sample.viewport.zoom,
+        duration: 750,
+      });
+      window.setTimeout(() => hydrateMissingRoutes(sample.routes, true), 150);
+      showToast(toastMsg);
+    },
+    [hydrateMissingRoutes, pushUndo, showToast]
+  );
 
   const handleClearAll = useCallback(() => {
     pushUndo();
@@ -527,17 +546,17 @@ export default function App() {
     setSelectedNodeId(null);
     setSelectedRouteId(null);
     setConnectFromId(null);
-    showToast('画布已清空，可搜索地名或点击地图打点');
+    showToast('画布已清空，可用顶部搜索框精准查找地点');
   }, [pushUndo, showToast]);
 
   const handleSaveJson = useCallback(() => {
     const data: ProjectData = {
-      version: 1,
+      version: 2,
       title,
       viewport,
       nodes,
       routes: routes.map(({ loading, error, ...rest }) => rest),
-      style: { ...styleConfig, mapboxToken: '' }, // Don't leak personal token into shared JSON
+      style: { ...styleConfig, mapboxToken: '' },
     };
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -565,6 +584,7 @@ export default function App() {
         setStyleConfig((prev) => ({
           ...DEFAULT_STYLE,
           ...parsed.style,
+          hud: { ...DEFAULT_HUD, ...(parsed.style?.hud ?? {}) },
           mapboxToken: prev.mapboxToken,
         }));
         if (parsed.viewport) {
@@ -583,7 +603,6 @@ export default function App() {
     [hydrateMissingRoutes, pushUndo, showToast]
   );
 
-  // Custom Font Upload
   const handleUploadFont = useCallback(
     async (file: File) => {
       try {
@@ -602,7 +621,6 @@ export default function App() {
     [showToast]
   );
 
-  // Exports
   const handleExportPng = useCallback(
     async (scale: number) => {
       const map = mapRef.current;
@@ -610,6 +628,7 @@ export default function App() {
       try {
         await exportHighResPng({
           map,
+          title,
           nodes: nodesRef.current,
           routes: routesRef.current,
           style: styleRef.current,
@@ -633,6 +652,7 @@ export default function App() {
       try {
         await exportLayeredSvg({
           map,
+          title,
           nodes: nodesRef.current,
           routes: routesRef.current,
           style: styleRef.current,
@@ -649,6 +669,13 @@ export default function App() {
     [showToast, title]
   );
 
+  const handleChangeHud = useCallback((patch: Partial<MapHudConfig>) => {
+    setStyleConfig((prev) => ({
+      ...prev,
+      hud: { ...prev.hud, ...patch },
+    }));
+  }, []);
+
   return (
     <div className="h-screen w-screen flex flex-col bg-[#0b0b0d] text-zinc-100 font-ui overflow-hidden">
       <TopBar
@@ -656,7 +683,15 @@ export default function App() {
         onChangeTitle={setTitle}
         canUndo={undoStack.length > 0}
         onUndo={handleUndo}
-        onLoadSample={handleLoadSample}
+        onLoadHongKongSample={() =>
+          applySampleProject(
+            createHongKongSample(),
+            '已载入香港三日示例，正在规划港铁 / 巴士 / 步行路线…'
+          )
+        }
+        onLoadHokurikuSample={() =>
+          applySampleProject(createHokurikuSample(), '已载入北陆六日示例路线…')
+        }
         onClearAll={handleClearAll}
         onSaveJson={handleSaveJson}
         onLoadJson={handleLoadJson}
@@ -669,16 +704,16 @@ export default function App() {
           selectedNodeId={selectedNodeId}
           selectedRouteId={selectedRouteId}
           globalSmoothness={styleConfig.smoothness}
-          mapboxToken={styleConfig.mapboxToken}
+          daysOverride={styleConfig.hud.daysOverride}
+          colorByDay={styleConfig.hud.colorByDay}
           onSelectNode={setSelectedNodeId}
           onSelectRoute={setSelectedRouteId}
-          onAddNodeFromSearch={handleAddNodeFromSearch}
           onUpdateNode={handleUpdateNode}
           onDeleteNode={handleDeleteNode}
           onFlyToNode={(node) =>
             mapRef.current?.flyTo({
               center: [node.lng, node.lat],
-              zoom: Math.max(mapRef.current.getZoom(), 8),
+              zoom: Math.max(mapRef.current.getZoom(), 11.5),
               duration: 550,
             })
           }
@@ -693,10 +728,12 @@ export default function App() {
         />
 
         <MapCanvas
+          title={title}
           nodes={nodes}
           routes={routes}
           styleConfig={styleConfig}
           initialViewport={initialRef.current.viewport}
+          currentCenter={viewport.center}
           toolMode={toolMode}
           setToolMode={(m) => {
             setToolMode(m);
@@ -710,6 +747,13 @@ export default function App() {
           onSelectNode={setSelectedNodeId}
           onSelectRoute={setSelectedRouteId}
           onMapClickAddNode={handleMapClickAddNode}
+          onAddNodeFromSearch={handleAddNodeFromSearch}
+          onToggleReferenceLabels={() =>
+            setStyleConfig((prev) => ({
+              ...prev,
+              showReferenceLabels: !prev.showReferenceLabels,
+            }))
+          }
           onNodeClickInConnectMode={handleNodeClickInConnectMode}
           onUpdateNodePos={handleUpdateNodePos}
           onUpdateNodeLabelOffset={handleUpdateNodeLabelOffset}
@@ -728,6 +772,7 @@ export default function App() {
         <RightPanel
           styleConfig={styleConfig}
           onChangeStyle={(patch) => setStyleConfig((prev) => ({ ...prev, ...patch }))}
+          onChangeHud={handleChangeHud}
           onExportPng={handleExportPng}
           onExportSvg={handleExportSvg}
           customFontLoaded={customFontLoaded}
@@ -735,9 +780,8 @@ export default function App() {
         />
       </div>
 
-      {/* Subtle Toast Banner */}
       {toast && (
-        <div className="fixed top-16 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-full bg-zinc-900/95 border border-amber-300/40 text-xs text-amber-100 shadow-2xl backdrop-blur-md pointer-events-none">
+        <div className="fixed top-20 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-full bg-zinc-900/95 border border-amber-300/40 text-xs text-amber-100 shadow-2xl backdrop-blur-md pointer-events-none">
           {toast}
         </div>
       )}

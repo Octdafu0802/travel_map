@@ -8,6 +8,9 @@ import {
   Route,
   Sparkles,
   Crosshair,
+  TrainFront,
+  BusFront,
+  Footprints,
 } from 'lucide-react';
 import type {
   LngLat,
@@ -15,18 +18,36 @@ import type {
   Point2D,
   RouteEdge,
   RouteMode,
+  SearchResult,
   StyleConfig,
   ToolMode,
 } from '../types';
-import { buildFontStack, createBasemapStyle } from '../presets/mapStyle';
+import {
+  buildFontStack,
+  createBasemapStyle,
+  DAY_PALETTE,
+  getRouteDashArray,
+  getRouteVisualColors,
+  isLightColor,
+  ROUTE_MODE_META,
+} from '../presets/mapStyle';
 import { buildOrganicRoutePath, findInsertIndexForViaPoint } from '../engine/smoothing';
 import { computeCropRect, type CropRect } from '../engine/exporter';
+import {
+  computeTripStats,
+  formatDistance,
+  formatDistanceCompact,
+  getEdgeDistanceKm,
+} from '../engine/distance';
+import { FloatingSearchBar } from './FloatingSearchBar';
 
 interface MapCanvasProps {
+  title: string;
   nodes: MapNode[];
   routes: RouteEdge[];
   styleConfig: StyleConfig;
   initialViewport: { center: LngLat; zoom: number };
+  currentCenter: LngLat;
   toolMode: ToolMode;
   setToolMode: (m: ToolMode) => void;
   defaultRouteMode: RouteMode;
@@ -37,6 +58,8 @@ interface MapCanvasProps {
   onSelectNode: (id: string | null) => void;
   onSelectRoute: (id: string | null) => void;
   onMapClickAddNode: (lng: number, lat: number) => void;
+  onAddNodeFromSearch: (result: SearchResult, tier: 'major' | 'minor') => void;
+  onToggleReferenceLabels: () => void;
   onNodeClickInConnectMode: (nodeId: string) => void;
   onUpdateNodePos: (nodeId: string, lng: number, lat: number, commit: boolean) => void;
   onUpdateNodeLabelOffset: (
@@ -52,27 +75,27 @@ interface MapCanvasProps {
   onCropRectChange: (rect: CropRect) => void;
 }
 
-function isLightHex(hex: string): boolean {
-  const c = hex.replace('#', '');
-  const full = c.length === 3 ? c.split('').map((x) => x + x).join('') : c;
-  const n = parseInt(full, 16);
-  const r = (n >> 16) & 255;
-  const g = (n >> 8) & 255;
-  const b = n & 255;
-  return 0.299 * r + 0.587 * g + 0.114 * b > 140;
-}
-
 type DragState =
   | { type: 'label'; nodeId: string; startX: number; startY: number; origOffset: [number, number] }
   | { type: 'node'; nodeId: string; moved: boolean }
   | { type: 'via'; routeId: string; viaIndex: number; moved: boolean }
   | null;
 
+const MODE_BUTTONS: Array<{ id: RouteMode; label: string; icon: React.ReactNode }> = [
+  { id: 'transit', label: '公交/地铁', icon: <BusFront className="w-3.5 h-3.5 text-amber-300 shrink-0" /> },
+  { id: 'rail', label: '铁路', icon: <TrainFront className="w-3.5 h-3.5 text-emerald-300 shrink-0" /> },
+  { id: 'walking', label: '步行', icon: <Footprints className="w-3.5 h-3.5 text-sky-300 shrink-0" /> },
+  { id: 'road', label: '公路', icon: <Route className="w-3.5 h-3.5 text-amber-200 shrink-0" /> },
+  { id: 'free-curve', label: '渡轮/弧线', icon: <Sparkles className="w-3.5 h-3.5 text-pink-300 shrink-0" /> },
+];
+
 export const MapCanvas: React.FC<MapCanvasProps> = ({
+  title,
   nodes,
   routes,
   styleConfig,
   initialViewport,
+  currentCenter,
   toolMode,
   setToolMode,
   defaultRouteMode,
@@ -83,6 +106,8 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
   onSelectNode,
   onSelectRoute,
   onMapClickAddNode,
+  onAddNodeFromSearch,
+  onToggleReferenceLabels,
   onNodeClickInConnectMode,
   onUpdateNodePos,
   onUpdateNodeLabelOffset,
@@ -100,13 +125,12 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
   const [mousePos, setMousePos] = useState<Point2D | null>(null);
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
   const [hoveredRouteId, setHoveredRouteId] = useState<string | null>(null);
+  const [previewSearchResult, setPreviewSearchResult] = useState<SearchResult | null>(null);
   const dragRef = useRef<DragState>(null);
 
-  // Track structural style key to avoid unnecessary setStyle reloads
   const styleStructureKey = `${styleConfig.basemapProvider}|${styleConfig.mapboxToken}|${styleConfig.showReferenceLabels}`;
   const prevStructureKeyRef = useRef<string>(styleStructureKey);
 
-  // Initialize MapLibre GL map
   useEffect(() => {
     if (!containerRef.current) return;
 
@@ -118,7 +142,6 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       pitchWithRotate: false,
       dragRotate: false,
       attributionControl: false,
-      // Required for crisp WebGL canvas export
       preserveDrawingBuffer: true,
       antialias: true,
     } as any);
@@ -126,10 +149,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     mapRef.current = map;
     onMapReady(map);
 
-    const handleMove = () => {
-      setMapTick((t) => t + 1);
-    };
-
+    const handleMove = () => setMapTick((t) => t + 1);
     const handleMoveEnd = () => {
       const c = map.getCenter();
       onViewportChange([c.lng, c.lat], map.getZoom());
@@ -160,7 +180,6 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Update basemap style dynamically (fast paint updates vs structural reload)
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
@@ -180,7 +199,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
         try {
           map.setPaintProperty(layer.id, prop, val as any);
         } catch {
-          // ignore if property isn't applicable
+          // ignore
         }
       }
     }
@@ -189,11 +208,11 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     styleConfig.basemapLandColor,
     styleConfig.basemapWaterColor,
     styleConfig.basemapRoadOpacity,
+    styleConfig.basemapRailOpacity,
     styleConfig.basemapBoundaryOpacity,
     styleConfig,
   ]);
 
-  // Keep crop rectangle synced with viewport & aspect ratio
   const cropRect = useMemo(
     () => computeCropRect(viewportSize.width, viewportSize.height, styleConfig.aspectRatio),
     [viewportSize.width, viewportSize.height, styleConfig.aspectRatio]
@@ -203,7 +222,6 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     onCropRectChange(cropRect);
   }, [cropRect, onCropRectChange]);
 
-  // Project helper
   const project = useCallback(
     (coord: LngLat): Point2D => {
       const map = mapRef.current;
@@ -211,12 +229,12 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       const p = map.project(coord);
       return [p.x, p.y];
     },
-    // mapTick ensures fresh projection on pan/zoom
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [mapTick]
   );
 
-  // Compute projected nodes & organic SVG paths
+  const nodeMap = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
+
   const nodePositions = useMemo(() => {
     const m = new Map<string, Point2D>();
     for (const n of nodes) {
@@ -226,7 +244,6 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
   }, [nodes, project]);
 
   const builtRoutes = useMemo(() => {
-    const nodeMap = new Map(nodes.map((n) => [n.id, n]));
     return routes
       .map((edge) => {
         const from = nodeMap.get(edge.fromId);
@@ -239,10 +256,16 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
           styleConfig.smoothness,
           project
         );
+        const colors = getRouteVisualColors(styleConfig, edge.day);
+        const dashArr = getRouteDashArray(edge.mode, styleConfig.hud.differentiateModes);
+        const distKm = getEdgeDistanceKm(edge, nodeMap);
         return {
           edge,
           from,
           to,
+          colors,
+          dash: dashArr ? dashArr.join(' ') : undefined,
+          distText: formatDistanceCompact(distKm),
           ...built,
         };
       })
@@ -250,13 +273,15 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       edge: RouteEdge;
       from: MapNode;
       to: MapNode;
+      colors: { stroke: string; glow: string };
+      dash?: string;
+      distText: string;
       svgPath: string;
       controlPoints: Point2D[];
       midpoint: Point2D;
     }>;
-  }, [routes, nodes, styleConfig.smoothness, project]);
+  }, [routes, nodeMap, styleConfig, project]);
 
-  // Map click handler for adding nodes or deselecting
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
@@ -276,7 +301,6 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     };
   }, [toolMode, onMapClickAddNode, onSelectNode, onSelectRoute]);
 
-  // Global pointer move / up for dragging labels, nodes, and via-points
   useEffect(() => {
     const handlePointerMove = (e: PointerEvent) => {
       const container = containerRef.current;
@@ -340,8 +364,8 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     };
   }, [onUpdateNodeLabelOffset, onUpdateNodePos, onMoveViaPoint]);
 
-  const lightBg = isLightHex(styleConfig.basemapLandColor);
-  const labelHaloColor = lightBg ? 'rgba(239,236,230,0.88)' : 'rgba(10,10,12,0.82)';
+  const lightBg = isLightColor(styleConfig.basemapLandColor);
+  const labelHaloColor = lightBg ? 'rgba(239,236,230,0.9)' : 'rgba(10,10,12,0.84)';
 
   const sortedNodes = useMemo(
     () =>
@@ -350,6 +374,9 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
   );
 
   const connectOriginPx = connectFromId ? nodePositions.get(connectFromId) : null;
+  const previewPx = previewSearchResult
+    ? project([previewSearchResult.lng, previewSearchResult.lat])
+    : null;
 
   const handleRouteDoubleClick = (
     e: React.MouseEvent,
@@ -375,12 +402,101 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     const map = mapRef.current;
     if (!map || nodes.length === 0) return;
     if (nodes.length === 1) {
-      map.flyTo({ center: [nodes[0].lng, nodes[0].lat], zoom: 9, duration: 700 });
+      map.flyTo({ center: [nodes[0].lng, nodes[0].lat], zoom: 11, duration: 700 });
       return;
     }
     const bounds = new maplibregl.LngLatBounds();
     for (const n of nodes) bounds.extend([n.lng, n.lat]);
-    map.fitBounds(bounds, { padding: 110, duration: 700 });
+    map.fitBounds(bounds, { padding: 115, duration: 700 });
+  };
+
+  // Poster HUD data
+  const tripStats = useMemo(
+    () => computeTripStats(nodes, routes, styleConfig.hud.daysOverride),
+    [nodes, routes, styleConfig.hud.daysOverride]
+  );
+
+  const hudStatsLine = useMemo(() => {
+    const lang = styleConfig.hud.language;
+    const parts: string[] = [];
+    if (tripStats.totalDays > 0) {
+      parts.push(lang === 'zh' ? `${tripStats.totalDays} 天` : `${tripStats.totalDays} DAYS`);
+    }
+    if (tripStats.totalDistanceKm > 0.05) {
+      parts.push(formatDistance(tripStats.totalDistanceKm, lang));
+    }
+    if (tripStats.stopCount > 0) {
+      parts.push(lang === 'zh' ? `${tripStats.stopCount} 站` : `${tripStats.stopCount} STOPS`);
+    }
+    return parts.join('  ·  ');
+  }, [tripStats, styleConfig.hud.language]);
+
+  const activeLegendItems = useMemo(() => {
+    const hud = styleConfig.hud;
+    if (!hud.showLegend) return [];
+    if (hud.colorByDay) {
+      const days = Array.from(
+        new Set(routes.map((r) => r.day).filter((d): d is number => Boolean(d && d > 0)))
+      ).sort((a, b) => a - b);
+      return days.slice(0, 6).map((d) => ({
+        key: `d-${d}`,
+        label: hud.language === 'zh' ? `第${d}天` : `Day ${d}`,
+        color: DAY_PALETTE[(d - 1) % DAY_PALETTE.length].stroke,
+        dash: undefined as string | undefined,
+      }));
+    }
+    if (hud.differentiateModes) {
+      const order: RouteMode[] = ['transit', 'rail', 'walking', 'road', 'free-curve'];
+      const present = new Set(routes.map((r) => r.mode));
+      return order
+        .filter((m) => present.has(m))
+        .map((m) => {
+          const d = getRouteDashArray(m, true);
+          return {
+            key: `m-${m}`,
+            label:
+              hud.language === 'zh'
+                ? ROUTE_MODE_META[m].shortLabel
+                : ROUTE_MODE_META[m].enLabel,
+            color: styleConfig.routeColor,
+            dash: d ? d.join(' ') : undefined,
+          };
+        });
+    }
+    return [];
+  }, [routes, styleConfig.hud, styleConfig.routeColor]);
+
+  const hudCornerClass = (() => {
+    switch (styleConfig.hud.corner) {
+      case 'top-left':
+        return 'items-start text-left';
+      case 'top-right':
+        return 'items-end text-right';
+      case 'bottom-right':
+        return 'items-end text-right';
+      case 'bottom-left':
+      default:
+        return 'items-start text-left';
+    }
+  })();
+
+  const hudPositionStyle: React.CSSProperties = {
+    left:
+      styleConfig.hud.corner === 'top-left' || styleConfig.hud.corner === 'bottom-left'
+        ? cropRect.x + 26
+        : undefined,
+    right:
+      styleConfig.hud.corner === 'top-right' || styleConfig.hud.corner === 'bottom-right'
+        ? viewportSize.width - (cropRect.x + cropRect.width) + 26
+        : undefined,
+    top:
+      styleConfig.hud.corner === 'top-left' || styleConfig.hud.corner === 'top-right'
+        ? cropRect.y + 24
+        : undefined,
+    bottom:
+      styleConfig.hud.corner === 'bottom-left' || styleConfig.hud.corner === 'bottom-right'
+        ? viewportSize.height - (cropRect.y + cropRect.height) + 24
+        : undefined,
   };
 
   return (
@@ -393,6 +509,32 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
         }`}
       />
 
+      {/* Floating Top-Center Live POI Search Bar */}
+      <FloatingSearchBar
+        biasCenter={currentCenter}
+        mapboxToken={styleConfig.mapboxToken}
+        showReferenceLabels={styleConfig.showReferenceLabels}
+        onToggleReferenceLabels={onToggleReferenceLabels}
+        onPreviewResult={(r) => {
+          setPreviewSearchResult(r);
+          if (r && mapRef.current) {
+            const bounds = mapRef.current.getBounds();
+            if (!bounds.contains([r.lng, r.lat])) {
+              mapRef.current.panTo([r.lng, r.lat], { duration: 400 });
+            }
+          }
+        }}
+        onFlyToResult={(r) => {
+          setPreviewSearchResult(r);
+          mapRef.current?.flyTo({
+            center: [r.lng, r.lat],
+            zoom: Math.max(mapRef.current.getZoom(), 13),
+            duration: 650,
+          });
+        }}
+        onAddNodeFromSearch={onAddNodeFromSearch}
+      />
+
       {/* Synchronized Interactive Vector Overlay */}
       <svg
         className="absolute inset-0 w-full h-full pointer-events-none overflow-visible"
@@ -402,7 +544,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
         <defs>
           <filter id="canvas-route-glow" x="-30%" y="-30%" width="160%" height="160%">
             <feGaussianBlur
-              stdDeviation={Math.max(0.8, 3.8 * styleConfig.routeGlowStrength)}
+              stdDeviation={Math.max(0.8, 3.6 * styleConfig.routeGlowStrength)}
               result="blur"
             />
             <feMerge>
@@ -410,11 +552,6 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
               <feMergeNode in="SourceGraphic" />
             </feMerge>
           </filter>
-          <radialGradient id="canvas-node-glow" cx="50%" cy="50%" r="50%">
-            <stop offset="0%" stopColor={styleConfig.nodeGlowColor} stopOpacity="1" />
-            <stop offset="45%" stopColor={styleConfig.nodeGlowColor} stopOpacity="0.58" />
-            <stop offset="100%" stopColor={styleConfig.nodeGlowColor} stopOpacity="0" />
-          </radialGradient>
         </defs>
 
         {/* 1. Route Ambient Glow Pass */}
@@ -425,13 +562,14 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
             strokeLinejoin="round"
             filter="url(#canvas-route-glow)"
           >
-            {builtRoutes.map(({ edge, svgPath }) => (
+            {builtRoutes.map(({ edge, svgPath, colors, dash }) => (
               <path
                 key={`glow-${edge.id}`}
                 d={svgPath}
-                stroke={styleConfig.routeGlowColor}
+                stroke={colors.glow}
                 strokeWidth={styleConfig.routeWidth * 2.25}
-                opacity={Math.min(0.7, 0.45 * styleConfig.routeGlowStrength)}
+                strokeDasharray={dash}
+                opacity={Math.min(0.68, 0.44 * styleConfig.routeGlowStrength)}
               />
             ))}
           </g>
@@ -439,29 +577,26 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
 
         {/* 2. Route Core Strokes + Interactive Hit Targets */}
         <g fill="none" strokeLinecap="round" strokeLinejoin="round">
-          {builtRoutes.map(({ edge, from, to, svgPath }) => {
+          {builtRoutes.map(({ edge, from, to, svgPath, colors, dash }) => {
             const isSelected = edge.id === selectedRouteId;
             const isHovered = edge.id === hoveredRouteId;
             return (
               <g key={edge.id}>
-                {/* Selection / hover outer accent */}
                 {(isSelected || isHovered) && (
                   <path
                     d={svgPath}
-                    stroke={isSelected ? '#38bdf8' : styleConfig.routeGlowColor}
+                    stroke={isSelected ? '#38bdf8' : colors.glow}
                     strokeWidth={styleConfig.routeWidth + 5}
                     opacity={isSelected ? 0.35 : 0.25}
                   />
                 )}
-                {/* Main crisp route curve */}
                 <path
                   d={svgPath}
-                  stroke={styleConfig.routeColor}
+                  stroke={colors.stroke}
                   strokeWidth={styleConfig.routeWidth}
-                  strokeDasharray={edge.loading ? '6 5' : undefined}
-                  opacity={edge.loading ? 0.7 : 1}
+                  strokeDasharray={edge.loading ? '6 5' : dash}
+                  opacity={edge.loading ? 0.65 : 1}
                 />
-                {/* Wide clickable hit-area */}
                 <path
                   d={svgPath}
                   stroke="transparent"
@@ -481,6 +616,32 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
           })}
         </g>
 
+        {/* Optional per-route distance tags */}
+        {styleConfig.hud.showRouteDistances && (
+          <g>
+            {builtRoutes.map(({ edge, midpoint, distText, colors }) =>
+              distText ? (
+                <text
+                  key={`dist-${edge.id}`}
+                  x={midpoint[0]}
+                  y={midpoint[1] - 8}
+                  fill={colors.stroke}
+                  fontSize={10}
+                  fontFamily='"Fraunces Soft", -apple-system, sans-serif'
+                  textAnchor="middle"
+                  dominantBaseline="central"
+                  paintOrder="stroke"
+                  stroke={labelHaloColor}
+                  strokeWidth={3.2}
+                  opacity={0.86}
+                >
+                  {distText}
+                </text>
+              ) : null
+            )}
+          </g>
+        )}
+
         {/* 3. Rubber-band connect preview line */}
         {toolMode === 'connect' && connectOriginPx && mousePos && (
           <line
@@ -495,7 +656,19 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
           />
         )}
 
-        {/* 4. Draggable Via-Point Handles for Selected Route */}
+        {/* 4. Search Preview Crosshair Beacon */}
+        {previewPx && (
+          <g transform={`translate(${previewPx[0]}, ${previewPx[1]})`}>
+            <circle r={18} fill="rgba(56, 189, 248, 0.16)" stroke="#38bdf8" strokeWidth={1.5} />
+            <circle r={4.5} fill="#38bdf8" />
+            <line x1={-24} y1={0} x2={-9} y2={0} stroke="#38bdf8" strokeWidth={1.2} />
+            <line x1={9} y1={0} x2={24} y2={0} stroke="#38bdf8" strokeWidth={1.2} />
+            <line x1={0} y1={-24} x2={0} y2={-9} stroke="#38bdf8" strokeWidth={1.2} />
+            <line x1={0} y1={9} x2={0} y2={24} stroke="#38bdf8" strokeWidth={1.2} />
+          </g>
+        )}
+
+        {/* 5. Draggable Via-Point Handles */}
         {selectedRouteId &&
           builtRoutes
             .filter((r) => r.edge.id === selectedRouteId)
@@ -528,18 +701,13 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
                     }}
                   >
                     <circle r={9} fill="rgba(56, 189, 248, 0.22)" />
-                    <circle
-                      r={4.5}
-                      fill="#0b0b0d"
-                      stroke="#38bdf8"
-                      strokeWidth={2}
-                    />
+                    <circle r={4.5} fill="#0b0b0d" stroke="#38bdf8" strokeWidth={2} />
                   </g>
                 );
               })
             )}
 
-        {/* 5. Destination Glowing Nodes */}
+        {/* 6. Destination Glowing Nodes */}
         <g>
           {sortedNodes.map((node) => {
             const pos = nodePositions.get(node.id);
@@ -551,6 +719,11 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
             const isSelected = node.id === selectedNodeId;
             const isConnectOrigin = node.id === connectFromId;
             const isHovered = node.id === hoveredNodeId;
+            const nodeColors = getRouteVisualColors(styleConfig, node.day);
+            const glowHex =
+              styleConfig.hud.colorByDay && node.day
+                ? nodeColors.glow
+                : styleConfig.nodeGlowColor;
 
             return (
               <g
@@ -573,10 +746,8 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
                   dragRef.current = { type: 'node', nodeId: node.id, moved: false };
                 }}
               >
-                {/* Invisible generous hit area */}
                 <circle r={Math.max(14, haloR)} fill="transparent" />
 
-                {/* Selection / connect ring */}
                 {(isSelected || isConnectOrigin || isHovered) && (
                   <circle
                     r={r * 2.25}
@@ -588,22 +759,20 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
                   />
                 )}
 
-                {/* Warm radial glow */}
                 <circle
                   r={haloR}
-                  fill="url(#canvas-node-glow)"
-                  opacity={Math.min(1, 0.45 + 0.55 * styleConfig.routeGlowStrength)}
+                  fill={glowHex}
+                  opacity={Math.min(0.42, 0.28 * styleConfig.routeGlowStrength + 0.08)}
+                  filter="url(#canvas-route-glow)"
                 />
-                {/* Amber outer rim */}
-                <circle r={r * 1.12} fill={styleConfig.nodeGlowColor} />
-                {/* Bright core */}
+                <circle r={r * 1.12} fill={glowHex} />
                 <circle r={r * 0.72} fill={styleConfig.nodeCoreColor} />
               </g>
             );
           })}
         </g>
 
-        {/* 6. Draggable Typography Labels */}
+        {/* 7. Draggable Typography Labels */}
         <g>
           {sortedNodes.map((node) => {
             const pos = nodePositions.get(node.id);
@@ -658,7 +827,93 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
         </g>
       </svg>
 
-      {/* Crop Frame Viewfinder Mask (when ratio != free) */}
+      {/* Live Editorial Poster HUD Overlay (WYSIWYG inside crop frame) */}
+      {styleConfig.hud.showPosterHud && (
+        <div
+          style={hudPositionStyle}
+          className={`absolute pointer-events-none z-10 flex flex-col gap-0.5 ${hudCornerClass}`}
+        >
+          <div
+            className="text-[22px] leading-tight font-medium tracking-wide"
+            style={{
+              fontFamily: buildFontStack(styleConfig.fontFamily),
+              color: styleConfig.labelColor,
+              textShadow: lightBg
+                ? '0 0 8px rgba(239,236,230,0.95)'
+                : '0 2px 10px rgba(0,0,0,0.85)',
+            }}
+          >
+            {title || '旅行路线'}
+          </div>
+
+          {(styleConfig.hud.subtitle.trim() || styleConfig.hud.dateRange.trim()) && (
+            <div
+              className="text-[10.5px] tracking-widest uppercase opacity-65"
+              style={{
+                fontFamily: '"Fraunces Soft", -apple-system, sans-serif',
+                color: styleConfig.labelColor,
+                textShadow: lightBg
+                  ? '0 0 6px rgba(239,236,230,0.9)'
+                  : '0 1px 6px rgba(0,0,0,0.9)',
+              }}
+            >
+              {[styleConfig.hud.subtitle.trim(), styleConfig.hud.dateRange.trim()]
+                .filter(Boolean)
+                .join('  ·  ')}
+            </div>
+          )}
+
+          {styleConfig.hud.showStats && hudStatsLine && (
+            <div
+              className="text-[12.5px] mt-0.5"
+              style={{
+                fontFamily: buildFontStack(styleConfig.fontFamily),
+                color: styleConfig.routeColor,
+                textShadow: lightBg
+                  ? '0 0 6px rgba(239,236,230,0.9)'
+                  : '0 1px 8px rgba(0,0,0,0.9)',
+              }}
+            >
+              {hudStatsLine}
+            </div>
+          )}
+
+          {activeLegendItems.length > 0 && (
+            <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 mt-1.5 opacity-75">
+              {activeLegendItems.map((it) => (
+                <div key={it.key} className="flex items-center gap-1.5">
+                  <svg width="18" height="6" className="overflow-visible">
+                    <line
+                      x1="0"
+                      y1="3"
+                      x2="18"
+                      y2="3"
+                      stroke={it.color}
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeDasharray={it.dash}
+                    />
+                  </svg>
+                  <span
+                    className="text-[11px]"
+                    style={{
+                      fontFamily: buildFontStack(styleConfig.fontFamily),
+                      color: styleConfig.labelColor,
+                      textShadow: lightBg
+                        ? '0 0 5px rgba(239,236,230,0.9)'
+                        : '0 1px 5px rgba(0,0,0,0.9)',
+                    }}
+                  >
+                    {it.label}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Crop Frame Viewfinder Mask */}
       {styleConfig.aspectRatio !== 'free' && (
         <svg
           className="absolute inset-0 w-full h-full pointer-events-none"
@@ -692,7 +947,6 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
             stroke="rgba(255,255,255,0.22)"
             strokeWidth={1}
           />
-          {/* Corner viewfinder ticks */}
           <g stroke="rgba(245, 235, 200, 0.7)" strokeWidth={1.5} fill="none">
             <path
               d={`M ${cropRect.x} ${cropRect.y + 14} L ${cropRect.x} ${cropRect.y} L ${cropRect.x + 14} ${cropRect.y}`}
@@ -707,21 +961,12 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
               d={`M ${cropRect.x + cropRect.width - 14} ${cropRect.y + cropRect.height} L ${cropRect.x + cropRect.width} ${cropRect.y + cropRect.height} L ${cropRect.x + cropRect.width} ${cropRect.y + cropRect.height - 14}`}
             />
           </g>
-          <text
-            x={cropRect.x + 8}
-            y={cropRect.y - 8}
-            fill="rgba(245, 235, 200, 0.65)"
-            fontSize={11}
-            fontFamily="ui-monospace, SFMono-Regular, monospace"
-          >
-            {styleConfig.aspectRatio} · 导出画幅 ({cropRect.width}×{cropRect.height} @2x/3x)
-          </text>
         </svg>
       )}
 
       {/* Floating Bottom Interaction Toolbar */}
-      <div className="absolute bottom-5 left-1/2 -translate-x-1/2 flex flex-col items-center gap-2 z-20">
-        <div className="flex items-center gap-1 bg-zinc-950/90 backdrop-blur-md border border-zinc-800/90 rounded-full p-1.5 shadow-2xl whitespace-nowrap">
+      <div className="absolute bottom-4 left-1/2 -translate-x-1/2 flex flex-col items-center gap-1.5 z-20 max-w-[calc(100%-24px)]">
+        <div className="flex items-center gap-1 bg-zinc-950/92 backdrop-blur-md border border-zinc-800/90 rounded-full p-1.5 shadow-2xl whitespace-nowrap overflow-x-auto max-w-full">
           <button
             onClick={() => setToolMode('select')}
             className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium whitespace-nowrap shrink-0 transition ${
@@ -732,7 +977,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
             title="选择、拖动文字或点位 (快捷键 V)"
           >
             <MousePointer2 className="w-3.5 h-3.5 shrink-0" />
-            <span>选择 / 拖拽</span>
+            <span>选择</span>
           </button>
 
           <button
@@ -742,10 +987,10 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
                 ? 'bg-amber-200/95 text-zinc-950 shadow'
                 : 'text-zinc-300 hover:text-white hover:bg-zinc-800/80'
             }`}
-            title="点击地图添加目的地 (快捷键 P)"
+            title="点击地图添加目的地并自动识别地名 (快捷键 P)"
           >
             <MapPinPlus className="w-3.5 h-3.5 shrink-0" />
-            <span>地图打点</span>
+            <span>打点</span>
           </button>
 
           <button
@@ -758,31 +1003,32 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
             title="依次点击两个目的地连接路线 (快捷键 C)"
           >
             <Spline className="w-3.5 h-3.5 shrink-0" />
-            <span>连接路线</span>
+            <span>连线</span>
           </button>
 
           <div className="w-px h-4 bg-zinc-800 mx-1 shrink-0" />
 
-          {/* Default route mode selector when connecting */}
-          <button
-            onClick={() =>
-              setDefaultRouteMode(defaultRouteMode === 'road' ? 'free-curve' : 'road')
-            }
-            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-full text-xs text-zinc-300 hover:text-white hover:bg-zinc-800/80 whitespace-nowrap shrink-0 transition"
-            title="切换新建连线的模式：真实公路平滑 vs 自由贝塞尔弧线"
-          >
-            {defaultRouteMode === 'road' ? (
-              <>
-                <Route className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-                <span>真实公路</span>
-              </>
-            ) : (
-              <>
-                <Sparkles className="w-3.5 h-3.5 text-sky-300 shrink-0" />
-                <span>自由弧线</span>
-              </>
-            )}
-          </button>
+          {/* 5-mode transit selector */}
+          <div className="flex items-center gap-0.5 bg-zinc-900/90 rounded-full p-0.5 border border-zinc-800/80 shrink-0">
+            {MODE_BUTTONS.map((mb) => {
+              const active = defaultRouteMode === mb.id;
+              return (
+                <button
+                  key={mb.id}
+                  onClick={() => setDefaultRouteMode(mb.id)}
+                  className={`flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] whitespace-nowrap shrink-0 transition ${
+                    active
+                      ? 'bg-zinc-800 text-white font-medium shadow'
+                      : 'text-zinc-400 hover:text-zinc-200'
+                  }`}
+                  title={ROUTE_MODE_META[mb.id].description}
+                >
+                  {mb.icon}
+                  <span>{mb.label}</span>
+                </button>
+              );
+            })}
+          </div>
 
           <div className="w-px h-4 bg-zinc-800 mx-0.5 shrink-0" />
 
@@ -795,23 +1041,22 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
           </button>
         </div>
 
-        {/* Contextual Subtle Hint */}
-        <div className="px-3 py-1 rounded-full bg-zinc-950/75 border border-zinc-800/60 text-[11px] text-zinc-400 backdrop-blur-sm">
-          {toolMode === 'add-node' && '点击地图任意位置落点，或在左侧搜索地名快速添加'}
+        <div className="px-3 py-0.5 rounded-full bg-zinc-950/75 border border-zinc-800/60 text-[11px] text-zinc-400 backdrop-blur-sm">
+          {toolMode === 'add-node' &&
+            '点击地图落点（自动识别周边地名），或使用顶部搜索框精准查找地铁站/景点'}
           {toolMode === 'connect' &&
             (connectFromId
-              ? '请点击目标站点完成连线（按 Esc 取消）'
-              : '依次点击起点与终点即可自动生成有机曲线，支持多分支')}
+              ? `请点击目标站点（当前模式：${ROUTE_MODE_META[defaultRouteMode].label} · Esc 取消）`
+              : `依次点击起点与终点连线（当前：${ROUTE_MODE_META[defaultRouteMode].label}）`)}
           {toolMode === 'select' &&
-            '直接拖动地名调整方位 · 双击任意路线可插入弯曲控制点（右键控制点删除）'}
+            '拖动地名调方位 · 双击路线插控制点 · ⌘K 精准搜索站名或粘贴经纬度'}
         </div>
       </div>
 
-      {/* Subtle unobtrusive map data attribution */}
       <div className="absolute bottom-2 right-3 text-[10px] text-zinc-600 pointer-events-none">
         {styleConfig.basemapProvider === 'mapbox' && styleConfig.mapboxToken
           ? '© Mapbox © OpenStreetMap'
-          : '© OpenFreeMap © OpenStreetMap · OSRM'}
+          : '© OpenFreeMap · Transitous · BRouter · OSRM'}
       </div>
     </div>
   );

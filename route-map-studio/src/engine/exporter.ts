@@ -1,7 +1,20 @@
 import type maplibregl from 'maplibre-gl';
-import type { AspectRatio, MapNode, Point2D, RouteEdge, StyleConfig } from '../types';
+import type { AspectRatio, MapNode, Point2D, RouteEdge, RouteMode, StyleConfig } from '../types';
 import { buildOrganicRoutePath } from './smoothing';
-import { buildFontStack } from '../presets/mapStyle';
+import {
+  buildFontStack,
+  DAY_PALETTE,
+  getRouteDashArray,
+  getRouteVisualColors,
+  isLightColor,
+  ROUTE_MODE_META,
+} from '../presets/mapStyle';
+import {
+  computeTripStats,
+  formatDistance,
+  formatDistanceCompact,
+  getEdgeDistanceKm,
+} from './distance';
 
 export interface CropRect {
   x: number;
@@ -10,9 +23,6 @@ export interface CropRect {
   height: number;
 }
 
-/**
- * Compute centered crop frame in CSS pixels inside the map viewport.
- */
 export function computeCropRect(
   viewportW: number,
   viewportH: number,
@@ -23,7 +33,7 @@ export function computeCropRect(
   }
   const [rw, rh] = ratio.split(':').map(Number);
   const targetRatio = rw / rh;
-  const padding = 36;
+  const padding = 44;
   const availW = Math.max(100, viewportW - padding * 2);
   const availH = Math.max(100, viewportH - padding * 2);
 
@@ -61,22 +71,190 @@ function escapeXml(str: string): string {
     .replace(/"/g, '&quot;');
 }
 
-function isLightHex(hex: string): boolean {
-  const c = hex.replace('#', '');
-  const full = c.length === 3 ? c.split('').map((x) => x + x).join('') : c;
-  const n = parseInt(full, 16);
-  const r = (n >> 16) & 255;
-  const g = (n >> 8) & 255;
-  const b = n & 255;
-  return 0.299 * r + 0.587 * g + 0.114 * b > 140;
+function buildStatsLine(
+  nodes: MapNode[],
+  routes: RouteEdge[],
+  style: StyleConfig
+): string {
+  const stats = computeTripStats(nodes, routes, style.hud.daysOverride);
+  const lang = style.hud.language;
+  const parts: string[] = [];
+  if (stats.totalDays > 0) {
+    parts.push(lang === 'zh' ? `${stats.totalDays} 天` : `${stats.totalDays} DAYS`);
+  }
+  if (stats.totalDistanceKm > 0.05) {
+    parts.push(formatDistance(stats.totalDistanceKm, lang));
+  }
+  if (stats.stopCount > 0) {
+    parts.push(lang === 'zh' ? `${stats.stopCount} 站` : `${stats.stopCount} STOPS`);
+  }
+  return parts.join('  ·  ');
+}
+
+function getActiveModes(routes: RouteEdge[]): RouteMode[] {
+  const order: RouteMode[] = ['transit', 'rail', 'walking', 'road', 'free-curve'];
+  const present = new Set(routes.map((r) => r.mode));
+  return order.filter((m) => present.has(m));
+}
+
+function getActiveDays(routes: RouteEdge[]): number[] {
+  const set = new Set<number>();
+  for (const r of routes) {
+    if (r.day && r.day > 0) set.add(r.day);
+  }
+  return Array.from(set).sort((a, b) => a - b);
 }
 
 /**
- * Trigger a crisp high-resolution PNG export (default 2x or 3x scale) matching
- * the exact crop frame, MapLibre WebGL basemap, glowing organic curves, nodes, and Irohamaru font.
+ * Draw editorial Poster HUD onto Canvas 2D (in cropped coordinates 0..crop.width, 0..crop.height).
+ */
+function drawPosterHudCanvas(
+  ctx: CanvasRenderingContext2D,
+  title: string,
+  nodes: MapNode[],
+  routes: RouteEdge[],
+  style: StyleConfig,
+  cropW: number,
+  cropH: number
+) {
+  const hud = style.hud;
+  if (!hud.showPosterHud) return;
+
+  const lightBg = isLightColor(style.basemapLandColor);
+  const textMain = style.labelColor;
+  const textMuted = lightBg ? 'rgba(40,36,32,0.65)' : 'rgba(240,239,234,0.62)';
+  const accent = style.routeColor;
+  const halo = lightBg ? 'rgba(239,236,230,0.88)' : 'rgba(8,8,10,0.82)';
+
+  const padX = 28;
+  const padY = 26;
+  const isRight = hud.corner === 'top-right' || hud.corner === 'bottom-right';
+  const isBottom = hud.corner === 'bottom-left' || hud.corner === 'bottom-right';
+  const anchorX = isRight ? cropW - padX : padX;
+
+  const statsLine = hud.showStats ? buildStatsLine(nodes, routes, style) : '';
+  const metaSub = [hud.subtitle.trim(), hud.dateRange.trim()].filter(Boolean).join('  ·  ');
+
+  const activeDays = hud.colorByDay ? getActiveDays(routes) : [];
+  const activeModes = !hud.colorByDay && hud.differentiateModes ? getActiveModes(routes) : [];
+  const hasLegend = hud.showLegend && (activeDays.length > 0 || activeModes.length > 0);
+
+  // Estimate block height to position cleanly at top or bottom
+  let blockH = 26; // title
+  if (metaSub) blockH += 18;
+  if (statsLine) blockH += 22;
+  if (hasLegend) blockH += 24;
+
+  let curY = isBottom ? cropH - padY - blockH : padY;
+
+  ctx.save();
+  ctx.textAlign = isRight ? 'right' : 'left';
+  ctx.textBaseline = 'top';
+  ctx.lineJoin = 'round';
+
+  const drawCrispText = (text: string, x: number, y: number, font: string, color: string) => {
+    ctx.font = font;
+    ctx.strokeStyle = halo;
+    ctx.lineWidth = 3.5;
+    ctx.strokeText(text, x, y);
+    ctx.fillStyle = color;
+    ctx.fillText(text, x, y);
+  };
+
+  // Title
+  drawCrispText(
+    title || '旅行路线',
+    anchorX,
+    curY,
+    `500 22px ${buildFontStack(style.fontFamily)}`,
+    textMain
+  );
+  curY += 28;
+
+  // Subtitle + Date range
+  if (metaSub) {
+    drawCrispText(
+      metaSub,
+      anchorX,
+      curY,
+      `400 10.5px "Fraunces Soft", -apple-system, sans-serif`,
+      textMuted
+    );
+    curY += 18;
+  }
+
+  // Stats summary (Days · Distance · Stops)
+  if (statsLine) {
+    drawCrispText(
+      statsLine,
+      anchorX,
+      curY,
+      `400 12.5px ${buildFontStack(style.fontFamily)}`,
+      accent
+    );
+    curY += 22;
+  }
+
+  // Minimalist legend row (Days or Modes)
+  if (hasLegend) {
+    const items =
+      activeDays.length > 0
+        ? activeDays.slice(0, 6).map((d) => ({
+            label: hud.language === 'zh' ? `第${d}天` : `Day ${d}`,
+            color: DAY_PALETTE[(d - 1) % DAY_PALETTE.length].stroke,
+            dash: undefined as number[] | undefined,
+          }))
+        : activeModes.map((m) => ({
+            label:
+              hud.language === 'zh'
+                ? ROUTE_MODE_META[m].shortLabel
+                : ROUTE_MODE_META[m].enLabel,
+            color: style.routeColor,
+            dash: getRouteDashArray(m, true),
+          }));
+
+    ctx.font = `400 11px ${buildFontStack(style.fontFamily)}`;
+    const itemWidths = items.map((it) => 22 + ctx.measureText(it.label).width + 14);
+    const totalW = itemWidths.reduce((a, b) => a + b, 0) - 14;
+    let lx = isRight ? anchorX - totalW : anchorX;
+    const ly = curY + 7;
+
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      ctx.save();
+      ctx.strokeStyle = it.color;
+      ctx.lineWidth = 2;
+      ctx.lineCap = 'round';
+      if (it.dash) ctx.setLineDash(it.dash);
+      ctx.beginPath();
+      ctx.moveTo(lx, ly);
+      ctx.lineTo(lx + 16, ly);
+      ctx.stroke();
+      ctx.restore();
+
+      drawCrispText(
+        it.label,
+        lx + 21,
+        ly,
+        `400 11px ${buildFontStack(style.fontFamily)}`,
+        textMuted
+      );
+      lx += itemWidths[i];
+    }
+  }
+
+  ctx.restore();
+}
+
+/**
+ * High-resolution PNG export (2x/3x/4x) with multi-modal styles, per-day tint,
+ * optional per-route distance pills, and Poster HUD.
  */
 export async function exportHighResPng(params: {
   map: maplibregl.Map;
+  title: string;
   nodes: MapNode[];
   routes: RouteEdge[];
   style: StyleConfig;
@@ -84,14 +262,14 @@ export async function exportHighResPng(params: {
   scale: number;
   filename: string;
 }): Promise<void> {
-  const { map, nodes, routes, style, crop, scale, filename } = params;
+  const { map, title, nodes, routes, style, crop, scale, filename } = params;
 
-  // Ensure selected font face is loaded & WebGL buffer is fresh
   await Promise.allSettled([
     document.fonts.load(`400 ${style.majorFontSize}px "${style.fontFamily}"`),
     document.fonts.load(`400 ${style.minorFontSize}px "${style.fontFamily}"`),
     document.fonts.ready,
   ]);
+
   await new Promise<void>((resolve) => {
     map.once('render', () => resolve());
     map.triggerRepaint();
@@ -111,7 +289,7 @@ export async function exportHighResPng(params: {
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('Canvas 2D context unavailable');
 
-  // 1. Draw cropped WebGL basemap
+  // 1. Cropped WebGL basemap
   ctx.fillStyle = style.basemapWaterColor;
   ctx.fillRect(0, 0, outW, outH);
   ctx.imageSmoothingEnabled = true;
@@ -128,9 +306,11 @@ export async function exportHighResPng(params: {
     outH
   );
 
-  // Coordinate transform from map CSS px to output cropped canvas px
   ctx.save();
   ctx.scale(scale, scale);
+
+  // World-to-cropped coordinate transform
+  ctx.save();
   ctx.translate(-crop.x, -crop.y);
 
   const nodeMap = new Map(nodes.map((n) => [n.id, n]));
@@ -139,8 +319,15 @@ export async function exportHighResPng(params: {
     return [p.x, p.y];
   };
 
-  // 2. Draw organic routes (multi-pass warm glow + crisp core)
-  const paths: Path2D[] = [];
+  const builtEntries: Array<{
+    edge: RouteEdge;
+    path: Path2D;
+    midpoint: Point2D;
+    colors: { stroke: string; glow: string };
+    dash?: number[];
+    distKm: number;
+  }> = [];
+
   for (const edge of routes) {
     const from = nodeMap.get(edge.fromId);
     const to = nodeMap.get(edge.toId);
@@ -152,54 +339,91 @@ export async function exportHighResPng(params: {
       style.smoothness,
       project
     );
-    if (built.svgPath) paths.push(new Path2D(built.svgPath));
+    if (!built.svgPath) continue;
+    builtEntries.push({
+      edge,
+      path: new Path2D(built.svgPath),
+      midpoint: built.midpoint,
+      colors: getRouteVisualColors(style, edge.day),
+      dash: getRouteDashArray(edge.mode, style.hud.differentiateModes),
+      distKm: getEdgeDistanceKm(edge, nodeMap),
+    });
   }
 
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
 
-  if (style.routeGlowStrength > 0.02) {
-    // Wide ambient bloom
-    ctx.save();
-    ctx.strokeStyle = style.routeGlowColor;
-    ctx.globalAlpha = Math.min(0.45, 0.28 * style.routeGlowStrength);
-    ctx.lineWidth = style.routeWidth * 2.6;
-    ctx.shadowColor = style.routeGlowColor;
-    ctx.shadowBlur = 12 * style.routeGlowStrength * scale;
-    for (const p of paths) ctx.stroke(p);
-    ctx.restore();
+  // 2. Routes glow & core
+  for (const item of builtEntries) {
+    if (style.routeGlowStrength > 0.02) {
+      ctx.save();
+      ctx.strokeStyle = item.colors.glow;
+      ctx.globalAlpha = Math.min(0.45, 0.28 * style.routeGlowStrength);
+      ctx.lineWidth = style.routeWidth * 2.5;
+      ctx.shadowColor = item.colors.glow;
+      ctx.shadowBlur = 11 * style.routeGlowStrength * scale;
+      if (item.dash) ctx.setLineDash(item.dash);
+      ctx.stroke(item.path);
+      ctx.restore();
 
-    // Tight inner warm glow
+      ctx.save();
+      ctx.strokeStyle = item.colors.glow;
+      ctx.globalAlpha = Math.min(0.75, 0.45 * style.routeGlowStrength);
+      ctx.lineWidth = style.routeWidth * 1.3;
+      ctx.shadowColor = item.colors.glow;
+      ctx.shadowBlur = 4.5 * style.routeGlowStrength * scale;
+      if (item.dash) ctx.setLineDash(item.dash);
+      ctx.stroke(item.path);
+      ctx.restore();
+    }
+
     ctx.save();
-    ctx.strokeStyle = style.routeGlowColor;
-    ctx.globalAlpha = Math.min(0.75, 0.48 * style.routeGlowStrength);
-    ctx.lineWidth = style.routeWidth * 1.35;
-    ctx.shadowColor = style.routeGlowColor;
-    ctx.shadowBlur = 5 * style.routeGlowStrength * scale;
-    for (const p of paths) ctx.stroke(p);
+    ctx.strokeStyle = item.colors.stroke;
+    ctx.lineWidth = style.routeWidth;
+    if (item.dash) ctx.setLineDash(item.dash);
+    ctx.stroke(item.path);
     ctx.restore();
   }
 
-  // Crisp core curve
-  ctx.save();
-  ctx.strokeStyle = style.routeColor;
-  ctx.lineWidth = style.routeWidth;
-  for (const p of paths) ctx.stroke(p);
-  ctx.restore();
+  const lightBg = isLightColor(style.basemapLandColor);
+  const haloColor = lightBg ? 'rgba(239, 236, 230, 0.88)' : 'rgba(10, 10, 12, 0.84)';
 
-  // 3. Draw glowing destination nodes (minor first, major on top)
-  const sortedNodes = [...nodes].sort((a, b) => (a.tier === 'major' ? 1 : -1) - (b.tier === 'major' ? 1 : -1));
+  // Optional subtle per-route distance tags
+  if (style.hud.showRouteDistances) {
+    for (const item of builtEntries) {
+      const txt = formatDistanceCompact(item.distKm);
+      if (!txt) continue;
+      ctx.save();
+      ctx.font = `400 10px "Fraunces Soft", -apple-system, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.lineJoin = 'round';
+      ctx.lineWidth = 3.2;
+      ctx.strokeStyle = haloColor;
+      ctx.strokeText(txt, item.midpoint[0], item.midpoint[1] - 8);
+      ctx.fillStyle = item.colors.stroke;
+      ctx.globalAlpha = 0.85;
+      ctx.fillText(txt, item.midpoint[0], item.midpoint[1] - 8);
+      ctx.restore();
+    }
+  }
+
+  // 3. Glowing destination nodes
+  const sortedNodes = [...nodes].sort(
+    (a, b) => (a.tier === 'major' ? 1 : -1) - (b.tier === 'major' ? 1 : -1)
+  );
   for (const node of sortedNodes) {
     const [x, y] = project([node.lng, node.lat]);
     const isMajor = node.tier === 'major';
     const r = isMajor ? style.majorDotRadius : style.minorDotRadius;
+    const nodeColors = getRouteVisualColors(style, node.day);
+    const glowHex = style.hud.colorByDay && node.day ? nodeColors.glow : style.nodeGlowColor;
 
-    // Outer radial glow halo
     const haloR = r * (isMajor ? 3.2 : 2.7);
     const grad = ctx.createRadialGradient(x, y, r * 0.4, x, y, haloR);
-    grad.addColorStop(0, style.nodeGlowColor);
-    grad.addColorStop(0.42, `${style.nodeGlowColor}AA`);
-    grad.addColorStop(1, `${style.nodeGlowColor}00`);
+    grad.addColorStop(0, glowHex);
+    grad.addColorStop(0.42, `${glowHex}AA`);
+    grad.addColorStop(1, `${glowHex}00`);
     ctx.save();
     ctx.globalAlpha = Math.min(1, 0.45 + 0.55 * style.routeGlowStrength);
     ctx.fillStyle = grad;
@@ -208,14 +432,12 @@ export async function exportHighResPng(params: {
     ctx.fill();
     ctx.restore();
 
-    // Warm ring around bright core
     ctx.save();
-    ctx.fillStyle = style.nodeGlowColor;
+    ctx.fillStyle = glowHex;
     ctx.beginPath();
     ctx.arc(x, y, r * 1.12, 0, Math.PI * 2);
     ctx.fill();
 
-    // Crisp bright center core
     ctx.fillStyle = style.nodeCoreColor;
     ctx.beginPath();
     ctx.arc(x, y, r * 0.72, 0, Math.PI * 2);
@@ -223,10 +445,7 @@ export async function exportHighResPng(params: {
     ctx.restore();
   }
 
-  // 4. Draw typography labels with subtle halo
-  const lightBg = isLightHex(style.basemapLandColor);
-  const haloColor = lightBg ? 'rgba(239, 236, 230, 0.85)' : 'rgba(10, 10, 12, 0.82)';
-
+  // 4. Typography labels
   for (const node of sortedNodes) {
     const [x, y] = project([node.lng, node.lat]);
     const isMajor = node.tier === 'major';
@@ -239,8 +458,6 @@ export async function exportHighResPng(params: {
     ctx.textBaseline = 'middle';
     ctx.textAlign =
       node.labelAnchor === 'start' ? 'left' : node.labelAnchor === 'end' ? 'right' : 'center';
-
-    // Subtle dark halo so label stays crisp over road network
     ctx.lineJoin = 'round';
     ctx.lineWidth = isMajor ? 4.2 : 3.4;
     ctx.strokeStyle = haloColor;
@@ -250,6 +467,11 @@ export async function exportHighResPng(params: {
     ctx.fillText(node.name, lx, ly);
     ctx.restore();
   }
+
+  ctx.restore(); // back to cropped 0..cropW, 0..cropH
+
+  // 5. Editorial Poster HUD inside the crop frame
+  drawPosterHudCanvas(ctx, title, nodes, routes, style, crop.width, crop.height);
 
   ctx.restore();
 
@@ -261,12 +483,11 @@ export async function exportHighResPng(params: {
 }
 
 /**
- * Export a Figma / Illustrator ready layered SVG with clean cubic Bezier routes,
- * semantic layer groups, glowing filters, editable Irohamaru text, and optional
- * embedded cropped basemap raster for instant visual alignment.
+ * Layered Figma / Illustrator SVG exporter (includes semantic Route/Node/Label/HUD layers).
  */
 export async function exportLayeredSvg(params: {
   map: maplibregl.Map;
+  title: string;
   nodes: MapNode[];
   routes: RouteEdge[];
   style: StyleConfig;
@@ -274,7 +495,7 @@ export async function exportLayeredSvg(params: {
   includeBasemap: boolean;
   filename: string;
 }): Promise<void> {
-  const { map, nodes, routes, style, crop, includeBasemap, filename } = params;
+  const { map, title, nodes, routes, style, crop, includeBasemap, filename } = params;
 
   let basemapDataUrl = '';
   if (includeBasemap) {
@@ -315,7 +536,17 @@ export async function exportLayeredSvg(params: {
     return [p.x - crop.x, p.y - crop.y];
   };
 
-  const builtRoutes: Array<{ id: string; label: string; d: string }> = [];
+  const builtRoutes: Array<{
+    id: string;
+    label: string;
+    d: string;
+    midpoint: Point2D;
+    stroke: string;
+    glow: string;
+    dash?: string;
+    distText: string;
+  }> = [];
+
   for (const edge of routes) {
     const from = nodeMap.get(edge.fromId);
     const to = nodeMap.get(edge.toId);
@@ -327,18 +558,25 @@ export async function exportLayeredSvg(params: {
       style.smoothness,
       projectCropped
     );
-    if (built.svgPath) {
-      builtRoutes.push({
-        id: edge.id,
-        label: `${from.name}-${to.name}`,
-        d: built.svgPath,
-      });
-    }
+    if (!built.svgPath) continue;
+    const colors = getRouteVisualColors(style, edge.day);
+    const dashArr = getRouteDashArray(edge.mode, style.hud.differentiateModes);
+    builtRoutes.push({
+      id: edge.id,
+      label: `${from.name}-${to.name}`,
+      d: built.svgPath,
+      midpoint: built.midpoint,
+      stroke: colors.stroke,
+      glow: colors.glow,
+      dash: dashArr ? dashArr.join(' ') : undefined,
+      distText: formatDistanceCompact(getEdgeDistanceKm(edge, nodeMap)),
+    });
   }
 
-  const lightBg = isLightHex(style.basemapLandColor);
+  const lightBg = isLightColor(style.basemapLandColor);
   const haloColor = lightBg ? '#EFECE6' : '#0A0A0C';
-  const glowStd = (3.8 * Math.max(0.2, style.routeGlowStrength)).toFixed(2);
+  const fontStack = escapeXml(buildFontStack(style.fontFamily));
+  const glowStd = (3.6 * Math.max(0.2, style.routeGlowStrength)).toFixed(2);
   const minorNodes = nodes.filter((n) => n.tier === 'minor');
   const majorNodes = nodes.filter((n) => n.tier === 'major');
 
@@ -347,9 +585,11 @@ export async function exportLayeredSvg(params: {
     const isMajor = n.tier === 'major';
     const r = isMajor ? style.majorDotRadius : style.minorDotRadius;
     const haloR = (r * (isMajor ? 3.2 : 2.7)).toFixed(2);
+    const colors = getRouteVisualColors(style, n.day);
+    const glowHex = style.hud.colorByDay && n.day ? colors.glow : style.nodeGlowColor;
     return `    <g id="node-${escapeXml(n.name)}">
-      <circle cx="${x.toFixed(2)}" cy="${y.toFixed(2)}" r="${haloR}" fill="url(#nodeGlowGrad)" opacity="${Math.min(1, 0.45 + 0.55 * style.routeGlowStrength).toFixed(2)}" />
-      <circle cx="${x.toFixed(2)}" cy="${y.toFixed(2)}" r="${(r * 1.12).toFixed(2)}" fill="${style.nodeGlowColor}" />
+      <circle cx="${x.toFixed(2)}" cy="${y.toFixed(2)}" r="${haloR}" fill="${glowHex}" opacity="${Math.min(0.45, 0.32 * style.routeGlowStrength).toFixed(2)}" filter="url(#routeGlow)" />
+      <circle cx="${x.toFixed(2)}" cy="${y.toFixed(2)}" r="${(r * 1.12).toFixed(2)}" fill="${glowHex}" />
       <circle cx="${x.toFixed(2)}" cy="${y.toFixed(2)}" r="${(r * 0.72).toFixed(2)}" fill="${style.nodeCoreColor}" />
     </g>`;
   };
@@ -360,8 +600,37 @@ export async function exportLayeredSvg(params: {
     const fontSize = isMajor ? style.majorFontSize : style.minorFontSize;
     const lx = (x + n.labelOffset[0]).toFixed(2);
     const ly = (y + n.labelOffset[1]).toFixed(2);
-    return `    <text x="${lx}" y="${ly}" font-family="${escapeXml(buildFontStack(style.fontFamily))}" font-size="${fontSize}" fill="${style.labelColor}" text-anchor="${n.labelAnchor}" dominant-baseline="central" paint-order="stroke" stroke="${haloColor}" stroke-width="${isMajor ? 3.8 : 3.0}" stroke-linejoin="round">${escapeXml(n.name)}</text>`;
+    return `    <text x="${lx}" y="${ly}" font-family="${fontStack}" font-size="${fontSize}" fill="${style.labelColor}" text-anchor="${n.labelAnchor}" dominant-baseline="central" paint-order="stroke" stroke="${haloColor}" stroke-width="${isMajor ? 3.8 : 3.0}" stroke-linejoin="round">${escapeXml(n.name)}</text>`;
   };
+
+  // Poster HUD SVG layer
+  let hudSvg = '';
+  if (style.hud.showPosterHud) {
+    const isRight = style.hud.corner === 'top-right' || style.hud.corner === 'bottom-right';
+    const isBottom = style.hud.corner === 'bottom-left' || style.hud.corner === 'bottom-right';
+    const anchorX = isRight ? crop.width - 28 : 28;
+    const textAnchor = isRight ? 'end' : 'start';
+    const metaSub = [style.hud.subtitle.trim(), style.hud.dateRange.trim()]
+      .filter(Boolean)
+      .join('  ·  ');
+    const statsLine = style.hud.showStats ? buildStatsLine(nodes, routes, style) : '';
+    const baseY = isBottom ? crop.height - 76 : 36;
+    const mutedFill = lightBg ? '#4A453F' : '#A8A6A0';
+
+    hudSvg = `  <g id="Poster_HUD">
+    <text x="${anchorX}" y="${baseY}" font-family="${fontStack}" font-size="22" font-weight="500" fill="${style.labelColor}" text-anchor="${textAnchor}" paint-order="stroke" stroke="${haloColor}" stroke-width="3.5">${escapeXml(title || '旅行路线')}</text>
+${
+  metaSub
+    ? `    <text x="${anchorX}" y="${baseY + 20}" font-family="Fraunces Soft, sans-serif" font-size="10.5" fill="${mutedFill}" text-anchor="${textAnchor}" paint-order="stroke" stroke="${haloColor}" stroke-width="3">${escapeXml(metaSub)}</text>`
+    : ''
+}
+${
+  statsLine
+    ? `    <text x="${anchorX}" y="${baseY + (metaSub ? 40 : 22)}" font-family="${fontStack}" font-size="12.5" fill="${style.routeColor}" text-anchor="${textAnchor}" paint-order="stroke" stroke="${haloColor}" stroke-width="3">${escapeXml(statsLine)}</text>`
+    : ''
+}
+  </g>`;
+  }
 
   const svg = `<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${crop.width}" height="${crop.height}" viewBox="0 0 ${crop.width} ${crop.height}">
@@ -373,11 +642,6 @@ export async function exportLayeredSvg(params: {
         <feMergeNode in="SourceGraphic" />
       </feMerge>
     </filter>
-    <radialGradient id="nodeGlowGrad" cx="50%" cy="50%" r="50%">
-      <stop offset="0%" stop-color="${style.nodeGlowColor}" stop-opacity="1" />
-      <stop offset="45%" stop-color="${style.nodeGlowColor}" stop-opacity="0.55" />
-      <stop offset="100%" stop-color="${style.nodeGlowColor}" stop-opacity="0" />
-    </radialGradient>
   </defs>
 ${
   includeBasemap && basemapDataUrl
@@ -388,12 +652,41 @@ ${
     <rect width="${crop.width}" height="${crop.height}" fill="${style.basemapWaterColor}" />
   </g>`
 }
-  <g id="Routes_Glow" fill="none" stroke="${style.routeGlowColor}" stroke-width="${(style.routeWidth * 2.1).toFixed(2)}" stroke-linecap="round" stroke-linejoin="round" opacity="${Math.min(0.65, 0.45 * style.routeGlowStrength).toFixed(2)}" filter="url(#routeGlow)">
-${builtRoutes.map((r) => `    <path id="glow-${escapeXml(r.label)}" d="${r.d}" />`).join('\n')}
+  <g id="Routes_Glow" fill="none" stroke-linecap="round" stroke-linejoin="round" opacity="${Math.min(0.65, 0.45 * style.routeGlowStrength).toFixed(2)}" filter="url(#routeGlow)">
+${builtRoutes
+  .map(
+    (r) =>
+      `    <path id="glow-${escapeXml(r.label)}" d="${r.d}" stroke="${r.glow}" stroke-width="${(
+        style.routeWidth * 2.1
+      ).toFixed(2)}"${r.dash ? ` stroke-dasharray="${r.dash}"` : ''} />`
+  )
+  .join('\n')}
   </g>
-  <g id="Routes_Core" fill="none" stroke="${style.routeColor}" stroke-width="${style.routeWidth.toFixed(2)}" stroke-linecap="round" stroke-linejoin="round">
-${builtRoutes.map((r) => `    <path id="route-${escapeXml(r.label)}" d="${r.d}" />`).join('\n')}
+  <g id="Routes_Core" fill="none" stroke-linecap="round" stroke-linejoin="round">
+${builtRoutes
+  .map(
+    (r) =>
+      `    <path id="route-${escapeXml(r.label)}" d="${r.d}" stroke="${r.stroke}" stroke-width="${style.routeWidth.toFixed(2)}"${r.dash ? ` stroke-dasharray="${r.dash}"` : ''} />`
+  )
+  .join('\n')}
   </g>
+${
+  style.hud.showRouteDistances
+    ? `  <g id="Route_Distances">
+${builtRoutes
+  .filter((r) => r.distText)
+  .map(
+    (r) =>
+      `    <text x="${r.midpoint[0].toFixed(2)}" y="${(r.midpoint[1] - 8).toFixed(
+        2
+      )}" font-family="Fraunces Soft, sans-serif" font-size="10" fill="${r.stroke}" text-anchor="middle" paint-order="stroke" stroke="${haloColor}" stroke-width="3">${escapeXml(
+        r.distText
+      )}</text>`
+  )
+  .join('\n')}
+  </g>`
+    : ''
+}
   <g id="Nodes_Minor">
 ${minorNodes.map(renderNodeSvg).join('\n')}
   </g>
@@ -406,6 +699,7 @@ ${minorNodes.map(renderLabelSvg).join('\n')}
   <g id="Labels_Major">
 ${majorNodes.map(renderLabelSvg).join('\n')}
   </g>
+${hudSvg}
 </svg>`;
 
   const blob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' });

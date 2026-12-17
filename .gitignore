@@ -1,9 +1,10 @@
 # macOS
 .DS_Store
 
-# Node / Build artifacts
+# Node / Build / Desktop packaging outputs
 **/node_modules/
 **/dist/
+**/release/
 **/*.tsbuildinfo
 *.log
 
