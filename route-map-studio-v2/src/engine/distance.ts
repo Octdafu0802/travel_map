@@ -1,0 +1,160 @@
+import type { LngLat, MapNode, RouteEdge } from '../types';
+
+const EARTH_RADIUS_KM = 6371.0088;
+
+function toRad(deg: number): number {
+  return (deg * Math.PI) / 180;
+}
+
+/**
+ * Great-circle Haversine distance in kilometers between two [lng, lat] points.
+ */
+export function haversineKm(a: LngLat, b: LngLat): number {
+  const dLat = toRad(b[1] - a[1]);
+  const dLon = toRad(b[0] - a[0]);
+  const lat1 = toRad(a[1]);
+  const lat2 = toRad(b[1]);
+  const h =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLon / 2) * Math.sin(dLon / 2);
+  return 2 * EARTH_RADIUS_KM * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+
+/**
+ * Compute total polyline length in kilometers.
+ */
+export function polylineLengthKm(coords: LngLat[]): number {
+  if (coords.length < 2) return 0;
+  let total = 0;
+  for (let i = 1; i < coords.length; i++) {
+    total += haversineKm(coords[i - 1], coords[i]);
+  }
+  return total;
+}
+
+/**
+ * Compute reliable distance (km) for a RouteEdge, falling back to waypoint chain
+ * if rawCoords are not yet populated.
+ */
+export function getEdgeDistanceKm(
+  edge: RouteEdge,
+  nodeMap: Map<string, MapNode>
+): number {
+  if (typeof edge.distanceKm === 'number' && edge.distanceKm > 0) {
+    return edge.distanceKm;
+  }
+  if (edge.rawCoords.length >= 2) {
+    return polylineLengthKm(edge.rawCoords);
+  }
+  const from = nodeMap.get(edge.fromId);
+  const to = nodeMap.get(edge.toId);
+  if (!from || !to) return 0;
+  return polylineLengthKm([[from.lng, from.lat], ...edge.viaPoints, [to.lng, to.lat]]);
+}
+
+export function formatDistance(km: number, lang: 'zh' | 'en' = 'zh'): string {
+  if (km <= 0) return lang === 'zh' ? '0 公里' : '0 KM';
+  if (km < 1) {
+    const m = Math.round(km * 1000);
+    return lang === 'zh' ? `${m} 米` : `${m} M`;
+  }
+  if (km < 20) {
+    return lang === 'zh' ? `${km.toFixed(1)} 公里` : `${km.toFixed(1)} KM`;
+  }
+  return lang === 'zh' ? `${Math.round(km)} 公里` : `${Math.round(km)} KM`;
+}
+
+export function formatDistanceCompact(km: number): string {
+  if (km <= 0) return '';
+  if (km < 1) return `${Math.round(km * 1000)}m`;
+  if (km < 20) return `${km.toFixed(1)}km`;
+  return `${Math.round(km)}km`;
+}
+
+/**
+ * Decode Google / MOTIS encoded polyline with configurable precision (default 5, MOTIS uses 7).
+ * Uses BigInt to avoid 32-bit signed bitwise overflow for precision >= 7 at high longitudes (e.g. Hong Kong 114°E).
+ */
+export function decodeEncodedPolyline(encoded: string, precision = 7): LngLat[] {
+  const factor = Math.pow(10, precision);
+  const coords: LngLat[] = [];
+  let index = 0;
+  let lat = 0n;
+  let lng = 0n;
+
+  while (index < encoded.length) {
+    let shift = 0n;
+    let result = 0n;
+    let byte: number;
+    do {
+      byte = encoded.charCodeAt(index++) - 63;
+      result |= BigInt(byte & 0x1f) << shift;
+      shift += 5n;
+    } while (byte >= 0x20 && index < encoded.length);
+    const dlat = (result & 1n) !== 0n ? ~(result >> 1n) : result >> 1n;
+    lat += dlat;
+
+    shift = 0n;
+    result = 0n;
+    do {
+      byte = encoded.charCodeAt(index++) - 63;
+      result |= BigInt(byte & 0x1f) << shift;
+      shift += 5n;
+    } while (byte >= 0x20 && index < encoded.length);
+    const dlng = (result & 1n) !== 0n ? ~(result >> 1n) : result >> 1n;
+    lng += dlng;
+
+    coords.push([Number(lng) / factor, Number(lat) / factor]);
+  }
+  return coords;
+}
+
+export interface TripSummaryStats {
+  totalDistanceKm: number;
+  totalDays: number;
+  stopCount: number;
+  dayBreakdown: Array<{ day: number; distanceKm: number; routeCount: number }>;
+}
+
+export function computeTripStats(
+  nodes: MapNode[],
+  routes: RouteEdge[],
+  daysOverride?: number
+): TripSummaryStats {
+  const nodeMap = new Map(nodes.map((n) => [n.id, n]));
+  let totalDistanceKm = 0;
+  const dayMap = new Map<number, { distanceKm: number; routeCount: number }>();
+  let maxDay = 0;
+
+  for (const n of nodes) {
+    if (n.day && n.day > maxDay) maxDay = n.day;
+  }
+
+  for (const r of routes) {
+    const km = getEdgeDistanceKm(r, nodeMap);
+    totalDistanceKm += km;
+    if (r.day && r.day > 0) {
+      if (r.day > maxDay) maxDay = r.day;
+      const entry = dayMap.get(r.day) ?? { distanceKm: 0, routeCount: 0 };
+      entry.distanceKm += km;
+      entry.routeCount += 1;
+      dayMap.set(r.day, entry);
+    }
+  }
+
+  const dayBreakdown = Array.from(dayMap.entries())
+    .sort((a, b) => a[0] - b[0])
+    .map(([day, val]) => ({ day, ...val }));
+
+  const totalDays =
+    typeof daysOverride === 'number' && daysOverride > 0
+      ? daysOverride
+      : Math.max(1, maxDay || (routes.length > 0 ? 1 : 0));
+
+  return {
+    totalDistanceKm,
+    totalDays,
+    stopCount: nodes.length,
+    dayBreakdown,
+  };
+}

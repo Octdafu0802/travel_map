@@ -1,0 +1,15 @@
+# macOS
+.DS_Store
+
+# Node / Build artifacts
+**/node_modules/
+**/dist/
+**/*.tsbuildinfo
+*.log
+
+# Personal exported travel maps (kept local)
+日韩/
+欧洲/
+港台/
+苏浙/
+北陆.png
