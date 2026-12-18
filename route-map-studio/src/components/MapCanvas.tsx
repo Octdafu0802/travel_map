@@ -35,7 +35,13 @@ import {
   ROUTE_MODE_META,
   ROUTE_MODE_ORDER,
 } from '../presets/mapStyle';
-import { AIRPORT_SVG_PATH } from '../presets/nodeMarkers';
+import {
+  AIRPORT_SVG_PATH,
+  END_STAR_SVG_PATH,
+  getMarkerOuterRadius,
+  PORT_ANCHOR_ARC_PATH,
+  PORT_ANCHOR_FLUKES_PATH,
+} from '../presets/nodeMarkers';
 import {
   buildOrganicRoutePath,
   computeRouteParallelOffsets,
@@ -871,7 +877,9 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
             const [x, y] = pos;
             const isMajor = node.tier === 'major';
             const r = isMajor ? styleConfig.majorDotRadius : styleConfig.minorDotRadius;
-            const haloR = r * (isMajor ? 3.2 : 2.7);
+            const kind = node.icon ?? 'dot';
+            const outerR = getMarkerOuterRadius(r, kind);
+            const haloR = kind === 'dot' ? r * (isMajor ? 3.2 : 2.7) : outerR * 1.95;
             const isSelected = node.id === selectedNodeId;
             const isConnectOrigin = node.id === connectFromId;
             const isHovered = node.id === hoveredNodeId;
@@ -881,7 +889,6 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
               styleConfig.hud.colorByDay && node.day
                 ? nodeColors.glow
                 : styleConfig.nodeGlowColor;
-            const kind = node.icon ?? 'dot';
 
             return (
               <g
@@ -905,11 +912,11 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
                   dragRef.current = { type: 'node', nodeId: node.id, moved: false, pushed: false };
                 }}
               >
-                <circle r={Math.max(14, haloR)} fill="transparent" />
+                <circle r={Math.max(15, haloR)} fill="transparent" />
 
                 {(isSelected || isConnectOrigin || isHovered) && (
                   <circle
-                    r={r * 2.35}
+                    r={Math.max(r * 2.35, outerR + 4.5)}
                     fill="none"
                     stroke={isConnectOrigin ? '#f59e0b' : '#38bdf8'}
                     strokeWidth={1.6}
@@ -925,66 +932,109 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
                   filter="url(#canvas-route-glow)"
                 />
 
-                {kind === 'airport' ? (
-                  <path
-                    d={AIRPORT_SVG_PATH}
-                    transform={`rotate(-36) scale(${Math.max(0.95, r * 0.28)})`}
-                    fill={styleConfig.nodeCoreColor}
-                    stroke={glowHex}
-                    strokeWidth={1.4}
-                    strokeLinejoin="round"
-                  />
-                ) : kind === 'station' ? (
+                {kind === 'airport' || kind === 'station' || kind === 'port' ? (
                   <>
-                    <rect
-                      x={-r * 1.15}
-                      y={-r * 1.15}
-                      width={r * 2.3}
-                      height={r * 2.3}
-                      rx={r * 0.42}
-                      fill={glowHex}
+                    <circle
+                      r={outerR}
+                      fill={styleConfig.basemapLandColor}
+                      stroke={glowHex}
+                      strokeWidth={1.3}
                     />
-                    <rect
-                      x={-r * 0.68}
-                      y={-r * 0.68}
-                      width={r * 1.36}
-                      height={r * 1.36}
-                      rx={r * 0.24}
-                      fill={styleConfig.nodeCoreColor}
+                    <circle
+                      r={outerR - 1.15}
+                      fill="none"
+                      stroke={styleConfig.nodeCoreColor}
+                      strokeWidth={0.5}
+                      opacity={0.22}
                     />
-                  </>
-                ) : kind === 'port' ? (
-                  <>
-                    <polygon
-                      points={`0,${-r * 1.38} ${r * 1.38},0 0,${r * 1.38} ${-r * 1.38},0`}
-                      fill={glowHex}
-                    />
-                    <polygon
-                      points={`0,${-r * 0.84} ${r * 0.84},0 0,${r * 0.84} ${-r * 0.84},0`}
-                      fill={styleConfig.nodeCoreColor}
-                    />
+                    {kind === 'airport' && (
+                      <path
+                        d={AIRPORT_SVG_PATH}
+                        transform={`scale(${outerR / 8.8}) rotate(42)`}
+                        fill={styleConfig.nodeCoreColor}
+                      />
+                    )}
+                    {kind === 'station' && (
+                      <g transform={`scale(${outerR / 8.8})`}>
+                        <rect
+                          x={-3.1}
+                          y={-4.3}
+                          width={6.2}
+                          height={6.5}
+                          rx={1.65}
+                          fill={styleConfig.nodeCoreColor}
+                        />
+                        <rect
+                          x={-2.05}
+                          y={-3.15}
+                          width={4.1}
+                          height={2.35}
+                          rx={0.65}
+                          fill={styleConfig.basemapLandColor}
+                        />
+                        <circle cx={-1.45} cy={0.85} r={0.56} fill={styleConfig.basemapLandColor} />
+                        <circle cx={1.45} cy={0.85} r={0.56} fill={styleConfig.basemapLandColor} />
+                        <path
+                          d="M -1.85 2.75 L -2.85 4.55 M 1.85 2.75 L 2.85 4.55 M -2.25 3.85 L 2.25 3.85"
+                          fill="none"
+                          stroke={styleConfig.nodeCoreColor}
+                          strokeWidth={0.95}
+                          strokeLinecap="round"
+                        />
+                      </g>
+                    )}
+                    {kind === 'port' && (
+                      <g
+                        transform={`scale(${outerR / 8.8})`}
+                        fill="none"
+                        stroke={styleConfig.nodeCoreColor}
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      >
+                        <circle cx={0} cy={-3.45} r={0.95} strokeWidth={1.05} />
+                        <path d="M -1.9 -1.65 L 1.9 -1.65 M 0 -2.45 L 0 4.0" strokeWidth={1.1} />
+                        <path d={PORT_ANCHOR_ARC_PATH} strokeWidth={1.12} />
+                        <path d={PORT_ANCHOR_FLUKES_PATH} strokeWidth={0.95} />
+                      </g>
+                    )}
                   </>
                 ) : kind === 'start' ? (
                   <>
                     <circle
-                      r={r * 1.38}
+                      r={outerR + 2.4}
+                      fill="none"
+                      stroke={glowHex}
+                      strokeWidth={0.85}
+                      opacity={0.45}
+                    />
+                    <circle
+                      r={outerR}
                       fill={styleConfig.basemapLandColor}
                       stroke={styleConfig.nodeCoreColor}
-                      strokeWidth={Math.max(1.5, r * 0.42)}
+                      strokeWidth={1.6}
                     />
-                    <circle r={r * 0.52} fill={glowHex} />
+                    <circle r={outerR * 0.44} fill={glowHex} />
                   </>
                 ) : kind === 'end' ? (
                   <>
                     <circle
-                      r={r * 1.62}
+                      r={outerR + 2.1}
                       fill="none"
                       stroke={glowHex}
-                      strokeWidth={1.25}
-                      opacity={0.85}
+                      strokeWidth={0.85}
+                      opacity={0.45}
                     />
-                    <circle r={r * 1.02} fill={glowHex} />
-                    <circle r={r * 0.68} fill={styleConfig.nodeCoreColor} />
+                    <circle
+                      r={outerR}
+                      fill={styleConfig.basemapLandColor}
+                      stroke={glowHex}
+                      strokeWidth={1.3}
+                    />
+                    <path
+                      d={END_STAR_SVG_PATH}
+                      transform={`scale(${outerR / 7.8})`}
+                      fill={styleConfig.nodeCoreColor}
+                    />
                   </>
                 ) : (
                   <>

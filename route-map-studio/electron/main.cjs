@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, shell } = require('electron');
+const { app, BrowserWindow, Menu, shell, dialog } = require('electron');
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -211,6 +211,24 @@ async function createMainWindow() {
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     shell.openExternal(url);
     return { action: 'deny' };
+  });
+
+  // Electron silently blocks window close & Cmd+Q when renderer prevents beforeunload
+  // unless we handle `will-prevent-unload` and show a native confirmation dialog.
+  mainWindow.webContents.on('will-prevent-unload', (event) => {
+    const choice = dialog.showMessageBoxSync(mainWindow, {
+      type: 'question',
+      buttons: ['直接退出', '取消'],
+      defaultId: 0,
+      cancelId: 1,
+      noLink: true,
+      title: '尚未保存工程',
+      message: '当前路线图有未保存的修改',
+      detail: '已自动保存恢复草稿，直接退出后下次打开可一键恢复。',
+    });
+    if (choice === 0) {
+      event.preventDefault();
+    }
   });
 
   await mainWindow.loadURL(targetUrl);

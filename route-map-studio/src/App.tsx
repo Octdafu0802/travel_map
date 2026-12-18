@@ -203,10 +203,23 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [isDirty, title, viewport, nodes, routes, styleConfig]);
 
-  // Warn before accidental refresh / tab close when there are unsaved edits
+  // Flush draft synchronously & warn before accidental refresh / close when dirty
+  const titleRef = useRef(title);
+  titleRef.current = title;
+  const viewportRef = useRef(viewport);
+  viewportRef.current = viewport;
+
   useEffect(() => {
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
       if (!isDirty || (nodesRef.current.length === 0 && routesRef.current.length === 0)) return;
+      saveRecoveryDraft({
+        version: 2,
+        title: titleRef.current,
+        viewport: viewportRef.current,
+        nodes: nodesRef.current,
+        routes: routesRef.current,
+        style: styleRef.current,
+      });
       e.preventDefault();
       e.returnValue = '';
     };

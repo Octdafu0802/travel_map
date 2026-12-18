@@ -552,7 +552,11 @@ export function computeAutoLabelOffsets(
       }
     }
 
-    const { offset, anchor } = directionToOffset(bestDir, node.tier === 'major');
+    const { offset, anchor } = directionToOffset(
+      bestDir,
+      node.tier === 'major',
+      Boolean(node.icon && node.icon !== 'dot')
+    );
     result.set(node.id, { labelOffset: offset, labelAnchor: anchor });
   }
 

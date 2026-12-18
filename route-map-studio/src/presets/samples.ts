@@ -48,10 +48,12 @@ export const DEFAULT_STYLE: StyleConfig = {
 
 export function directionToOffset(
   dir: LabelDirection,
-  isMajor: boolean
+  isMajor: boolean,
+  hasBadgeIcon = false
 ): { offset: [number, number]; anchor: 'start' | 'middle' | 'end' } {
-  const dx = isMajor ? 13 : 11;
-  const dy = isMajor ? 18 : 14;
+  const pad = hasBadgeIcon ? 4 : 0;
+  const dx = (isMajor ? 13 : 11) + pad;
+  const dy = (isMajor ? 18 : 14) + pad;
   switch (dir) {
     case 'right':
       return { offset: [dx, 1], anchor: 'start' };

@@ -525,7 +525,8 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                   onClick={() => {
                     const { offset, anchor } = directionToOffset(
                       d.dir,
-                      selectedNode.tier === 'major'
+                      selectedNode.tier === 'major',
+                      Boolean(selectedNode.icon && selectedNode.icon !== 'dot')
                     );
                     onUpdateNode(
                       selectedNode.id,
