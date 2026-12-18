@@ -1,33 +1,38 @@
 import React from 'react';
 import {
   Compass,
-  FolderOpen,
+  FolderInput,
   Save,
   Sparkles,
   FilePlus2,
   Undo2,
+  Redo2,
 } from 'lucide-react';
 
 interface TopBarProps {
   title: string;
   onChangeTitle: (t: string) => void;
   canUndo: boolean;
+  canRedo: boolean;
   onUndo: () => void;
+  onRedo: () => void;
   onLoadSample: () => void;
   onClearAll: () => void;
   onSaveJson: () => void;
-  onLoadJson: (file: File) => void;
+  onOpenImportModal: () => void;
 }
 
 export const TopBar: React.FC<TopBarProps> = ({
   title,
   onChangeTitle,
   canUndo,
+  canRedo,
   onUndo,
+  onRedo,
   onLoadSample,
   onClearAll,
   onSaveJson,
-  onLoadJson,
+  onOpenImportModal,
 }) => {
   return (
     <header className="h-12 bg-[#0e0e11] border-b border-zinc-800/85 px-4 flex items-center justify-between shrink-0 z-20">
@@ -37,7 +42,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             <Compass className="w-4 h-4 text-amber-200" />
           </div>
           <span className="text-xs font-semibold tracking-wider text-zinc-200 uppercase hidden sm:inline">
-            RouteMap Studio <span className="text-amber-300">v2.2</span>
+            RouteMap Studio <span className="text-amber-300">v2.3</span>
           </span>
         </div>
 
@@ -52,15 +57,25 @@ export const TopBar: React.FC<TopBarProps> = ({
         />
       </div>
 
-      <div className="flex items-center gap-1.5">
+      <div className="flex items-center gap-1">
         <button
           onClick={onUndo}
           disabled={!canUndo}
-          className="flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs text-zinc-300 hover:text-white hover:bg-zinc-800/80 disabled:opacity-35 disabled:pointer-events-none transition"
-          title="撤销 (Cmd+Z)"
+          className="flex items-center gap-1 px-2 py-1.5 rounded-md text-xs text-zinc-300 hover:text-white hover:bg-zinc-800/80 disabled:opacity-35 disabled:pointer-events-none transition"
+          title="撤销 (⌘Z / Ctrl+Z)"
         >
           <Undo2 className="w-3.5 h-3.5" />
-          <span className="hidden md:inline">撤销</span>
+          <span className="hidden lg:inline">撤销</span>
+        </button>
+
+        <button
+          onClick={onRedo}
+          disabled={!canRedo}
+          className="flex items-center gap-1 px-2 py-1.5 rounded-md text-xs text-zinc-300 hover:text-white hover:bg-zinc-800/80 disabled:opacity-35 disabled:pointer-events-none transition"
+          title="重做 (⇧⌘Z / Ctrl+Shift+Z)"
+        >
+          <Redo2 className="w-3.5 h-3.5" />
+          <span className="hidden lg:inline">重做</span>
         </button>
 
         <div className="w-px h-4 bg-zinc-800 mx-1" />
@@ -88,29 +103,20 @@ export const TopBar: React.FC<TopBarProps> = ({
         <button
           onClick={onSaveJson}
           className="flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs text-zinc-300 hover:text-white hover:bg-zinc-800/80 transition"
-          title="保存工程文件 (.json)"
+          title="保存压缩工程文件 (.json)"
         >
           <Save className="w-3.5 h-3.5" />
           <span>保存</span>
         </button>
 
-        <label
-          className="flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs text-zinc-300 hover:text-white hover:bg-zinc-800/80 cursor-pointer transition"
-          title="读取工程文件 (.json)"
+        <button
+          onClick={onOpenImportModal}
+          className="flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs text-zinc-200 hover:text-white bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 transition"
+          title="打开或合并工程、导入 GPX/KML 轨迹、批量输入地名"
         >
-          <FolderOpen className="w-3.5 h-3.5" />
-          <span>打开</span>
-          <input
-            type="file"
-            accept=".json,application/json"
-            className="hidden"
-            onChange={(e) => {
-              const f = e.target.files?.[0];
-              if (f) onLoadJson(f);
-              e.target.value = '';
-            }}
-          />
-        </label>
+          <FolderInput className="w-3.5 h-3.5 text-amber-200" />
+          <span>导入</span>
+        </button>
       </div>
     </header>
   );

@@ -4,11 +4,16 @@ export const DEFAULT_HUD: MapHudConfig = {
   showPosterHud: true,
   corner: 'bottom-left',
   language: 'zh',
+  hudFont: 'auto',
+  titleFontSize: 22,
   subtitle: '',
   dateRange: '',
   showStats: true,
   showLegend: true,
   showRouteDistances: false,
+  showDirectionArrows: false,
+  showScaleBar: false,
+  showCoordinates: false,
   differentiateModes: true,
   colorByDay: false,
 };
@@ -33,6 +38,7 @@ export const DEFAULT_STYLE: StyleConfig = {
   basemapRoadOpacity: 0.9,
   basemapRailOpacity: 0.65,
   basemapBoundaryOpacity: 0.55,
+  basemapCoastlineOpacity: 0.45,
   showReferenceLabels: false,
   aspectRatio: '1:1',
   basemapProvider: 'openfreemap',
@@ -56,13 +62,13 @@ export function directionToOffset(
     case 'bottom':
       return { offset: [0, dy + 4], anchor: 'middle' };
     case 'top-right':
-      return { offset: [dx * 0.85, -dy * 0.75], anchor: 'start' };
+      return { offset: [Math.round(dx * 0.85), Math.round(-dy * 0.75)], anchor: 'start' };
     case 'top-left':
-      return { offset: [-dx * 0.85, -dy * 0.75], anchor: 'end' };
+      return { offset: [Math.round(-dx * 0.85), Math.round(-dy * 0.75)], anchor: 'end' };
     case 'bottom-right':
-      return { offset: [dx * 0.85, dy * 0.95], anchor: 'start' };
+      return { offset: [Math.round(dx * 0.85), Math.round(dy * 0.95)], anchor: 'start' };
     case 'bottom-left':
-      return { offset: [-dx * 0.85, dy * 0.95], anchor: 'end' };
+      return { offset: [Math.round(-dx * 0.85), Math.round(dy * 0.95)], anchor: 'end' };
   }
 }
 
@@ -88,7 +94,7 @@ export function createBlankProject(): ProjectData {
 
 /**
  * Curated 3-Day Hong Kong Multi-Modal Sample (Airport Express, MTR Island/Tsuen Wan Line,
- * Star Ferry, Citywalk, Double-decker Bus 260) demonstrating city-friendly transit routing!
+ * Star Ferry, Citywalk, Double-decker Bus 260) demonstrating city-friendly transit routing.
  */
 export function createHongKongSample(): ProjectData {
   return {
@@ -112,6 +118,9 @@ export function createHongKongSample(): ProjectData {
         showStats: true,
         showLegend: true,
         showRouteDistances: false,
+        showDirectionArrows: true,
+        showScaleBar: true,
+        showCoordinates: false,
         differentiateModes: true,
         colorByDay: false,
       },
@@ -123,6 +132,7 @@ export function createHongKongSample(): ProjectData {
         lng: 113.9365,
         lat: 22.316,
         tier: 'minor',
+        icon: 'airport',
         day: 1,
         labelOffset: [0, -16],
         labelAnchor: 'middle',
@@ -173,6 +183,7 @@ export function createHongKongSample(): ProjectData {
         lng: 114.156,
         lat: 22.3016,
         tier: 'minor',
+        icon: 'station',
         day: 2,
         labelOffset: [-11, -6],
         labelAnchor: 'end',

@@ -11,18 +11,33 @@ import {
   Loader2,
   Crop,
   LayoutTemplate,
+  Plus,
+  X,
 } from 'lucide-react';
-import type { AspectRatio, HudCorner, MapHudConfig, StyleConfig } from '../types';
+import type {
+  AspectRatio,
+  CustomThemePreset,
+  HudCorner,
+  HudFontPreference,
+  MapHudConfig,
+  StyleConfig,
+} from '../types';
 import { FONT_PRESETS, THEME_PRESETS } from '../presets/mapStyle';
+import type { CropRect } from '../engine/exporter';
 
 interface RightPanelProps {
   styleConfig: StyleConfig;
+  cropRect: CropRect;
+  customThemes: CustomThemePreset[];
+  customFonts: string[];
   onChangeStyle: (patch: Partial<StyleConfig>) => void;
   onChangeHud: (patch: Partial<MapHudConfig>) => void;
+  onSaveCustomTheme: (name: string) => void;
+  onDeleteCustomTheme: (id: string) => void;
   onExportPng: (scale: number) => Promise<void>;
   onExportSvg: (includeBasemap: boolean) => Promise<void>;
-  customFontLoaded: string | null;
   onUploadFont: (file: File) => Promise<void>;
+  onRemoveCustomFont: (name: string) => Promise<void>;
 }
 
 const RATIOS: Array<{ id: AspectRatio; label: string }> = [
@@ -40,22 +55,40 @@ const CORNERS: Array<{ id: HudCorner; label: string }> = [
   { id: 'bottom-right', label: '右下' },
 ];
 
+const HUD_FONT_OPTIONS: Array<{ id: HudFontPreference; label: string; title: string }> = [
+  { id: 'auto', label: '自动', title: '中文角标自动匹配霞鹜文楷，避免日文字体缺字' },
+  { id: 'LXGW WenKai', label: '文楷', title: '统一使用霞鹜文楷' },
+  { id: 'Irohamaru', label: '日明', title: '使用いろはマル圆角明朝' },
+  { id: 'Fraunces Soft', label: '英文', title: '使用 Fraunces Soft（中文自动回退文楷）' },
+];
+
 export const RightPanel: React.FC<RightPanelProps> = ({
   styleConfig,
+  cropRect,
+  customThemes,
+  customFonts,
   onChangeStyle,
   onChangeHud,
+  onSaveCustomTheme,
+  onDeleteCustomTheme,
   onExportPng,
   onExportSvg,
-  customFontLoaded,
   onUploadFont,
+  onRemoveCustomFont,
 }) => {
   const [exportingPng, setExportingPng] = useState(false);
   const [exportingSvg, setExportingSvg] = useState(false);
   const [pngScale, setPngScale] = useState<number>(2);
   const [svgIncludeBasemap, setSvgIncludeBasemap] = useState<boolean>(true);
   const [showMapboxConfig, setShowMapboxConfig] = useState<boolean>(false);
+  const [savingTheme, setSavingTheme] = useState<boolean>(false);
+  const [themeNameDraft, setThemeNameDraft] = useState<string>('');
 
   const hud = styleConfig.hud;
+  const activeHudFont: HudFontPreference = hud.hudFont ?? 'auto';
+  const titleFontSize = hud.titleFontSize ?? 22;
+  const outW = Math.round(cropRect.width * pngScale);
+  const outH = Math.round(cropRect.height * pngScale);
 
   const handlePng = async () => {
     setExportingPng(true);
@@ -75,15 +108,23 @@ export const RightPanel: React.FC<RightPanelProps> = ({
     }
   };
 
+  const submitNewTheme = () => {
+    const trimmed = themeNameDraft.trim();
+    if (!trimmed) return;
+    onSaveCustomTheme(trimmed);
+    setThemeNameDraft('');
+    setSavingTheme(false);
+  };
+
   return (
     <aside className="w-[318px] h-full bg-[#111114] border-l border-zinc-800/80 flex flex-col shrink-0 z-10">
       <div className="flex-1 overflow-y-auto p-3.5 space-y-5">
-        {/* 1. Trip Info & Poster HUD (Days, Distance, Legend) */}
+        {/* 1. Trip Info, Poster HUD & Minimalist Decorations */}
         <section className="space-y-2.5">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-1.5 text-xs font-medium text-zinc-200">
               <LayoutTemplate className="w-3.5 h-3.5 text-amber-300" />
-              <span>行程天数 / 里程与图例</span>
+              <span>角标、图例与极简装饰</span>
             </div>
             <button
               onClick={() => onChangeHud({ showPosterHud: !hud.showPosterHud })}
@@ -149,12 +190,48 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                 </div>
               </div>
 
-              <div className="flex items-center justify-between text-[11px] text-zinc-400 pt-0.5">
-                <span>自定义总天数（留空自动计算）</span>
+              {/* Independent HUD font + Title font size */}
+              <div className="flex items-center justify-between gap-2 pt-0.5">
+                <span className="text-[10px] text-zinc-400 shrink-0">角标字体</span>
+                <div className="grid grid-cols-4 gap-1 flex-1">
+                  {HUD_FONT_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      title={opt.title}
+                      onClick={() => onChangeHud({ hudFont: opt.id })}
+                      className={`py-0.5 rounded text-[10px] border transition ${
+                        activeHudFont === opt.id
+                          ? 'bg-amber-300/20 border-amber-300/60 text-amber-100'
+                          : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-2 text-[10px] text-zinc-400">
+                <span className="shrink-0">标题字号</span>
+                <input
+                  type="range"
+                  min={16}
+                  max={34}
+                  step={1}
+                  value={titleFontSize}
+                  onChange={(e) => onChangeHud({ titleFontSize: parseInt(e.target.value, 10) })}
+                  className="flex-1 accent-amber-300"
+                />
+                <span className="font-mono text-zinc-300 w-7 text-right">{titleFontSize}</span>
+              </div>
+
+              <div className="flex items-center justify-between text-[11px] text-zinc-400">
+                <span>自定义总天数（留空自动）</span>
                 <input
                   type="number"
                   min={1}
-                  max={99}
+                  max={999}
                   value={hud.daysOverride ?? ''}
                   onChange={(e) =>
                     onChangeHud({
@@ -185,12 +262,57 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                   />
                   <span>显示图例</span>
                 </label>
+                <label className="flex items-center gap-1.5 text-zinc-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(hud.showCoordinates)}
+                    onChange={(e) => onChangeHud({ showCoordinates: e.target.checked })}
+                    className="accent-amber-300"
+                  />
+                  <span>经纬度坐标</span>
+                </label>
+                <label className="flex items-center gap-1.5 text-zinc-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(hud.showScaleBar)}
+                    onChange={(e) => onChangeHud({ showScaleBar: e.target.checked })}
+                    className="accent-amber-300"
+                  />
+                  <span>极简比例尺</span>
+                </label>
               </div>
             </div>
           )}
 
-          {/* Route visualization switches */}
+          {/* Clean route visualization toggles */}
           <div className="grid grid-cols-1 gap-1.5 text-[11px]">
+            <label className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-zinc-950/70 border border-zinc-800/80 text-zinc-300 cursor-pointer hover:border-zinc-700 transition">
+              <span>沿途微弱方向箭头（适合环线/往返）</span>
+              <input
+                type="checkbox"
+                checked={Boolean(hud.showDirectionArrows)}
+                onChange={(e) => onChangeHud({ showDirectionArrows: e.target.checked })}
+                className="accent-amber-300"
+              />
+            </label>
+            <label className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-zinc-950/70 border border-zinc-800/80 text-zinc-300 cursor-pointer hover:border-zinc-700 transition">
+              <span>区分 6 种交通线型（公路/公交/铁路/步行…）</span>
+              <input
+                type="checkbox"
+                checked={hud.differentiateModes}
+                onChange={(e) => onChangeHud({ differentiateModes: e.target.checked })}
+                className="accent-amber-300"
+              />
+            </label>
+            <label className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-zinc-950/70 border border-zinc-800/80 text-zinc-300 cursor-pointer hover:border-zinc-700 transition">
+              <span>按天数微调路线色阶（20 天独立色板）</span>
+              <input
+                type="checkbox"
+                checked={hud.colorByDay}
+                onChange={(e) => onChangeHud({ colorByDay: e.target.checked })}
+                className="accent-amber-300"
+              />
+            </label>
             <label className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-zinc-950/70 border border-zinc-800/80 text-zinc-300 cursor-pointer hover:border-zinc-700 transition">
               <span>在路线旁显示分段里程 (km)</span>
               <input
@@ -200,33 +322,51 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                 className="accent-amber-300"
               />
             </label>
-            <label className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-zinc-950/70 border border-zinc-800/80 text-zinc-300 cursor-pointer hover:border-zinc-700 transition">
-              <span>区分交通线型（步行虚点 / 铁路 / 渡轮）</span>
-              <input
-                type="checkbox"
-                checked={hud.differentiateModes}
-                onChange={(e) => onChangeHud({ differentiateModes: e.target.checked })}
-                className="accent-amber-300"
-              />
-            </label>
-            <label className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-zinc-950/70 border border-zinc-800/80 text-zinc-300 cursor-pointer hover:border-zinc-700 transition">
-              <span>按天数微调路线色阶（Day 1, 2, 3…）</span>
-              <input
-                type="checkbox"
-                checked={hud.colorByDay}
-                onChange={(e) => onChangeHud({ colorByDay: e.target.checked })}
-                className="accent-amber-300"
-              />
-            </label>
           </div>
         </section>
 
-        {/* 2. Theme Presets */}
+        {/* 2. Theme Presets (Built-in + In-App Saved Custom Styles) */}
         <section className="space-y-2 pt-1 border-t border-zinc-800/70">
-          <div className="flex items-center gap-1.5 text-xs font-medium text-zinc-200">
-            <Palette className="w-3.5 h-3.5 text-amber-300" />
-            <span>风格主题</span>
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-1.5 text-xs font-medium text-zinc-200">
+              <Palette className="w-3.5 h-3.5 text-amber-300" />
+              <span>风格主题</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setSavingTheme((v) => !v)}
+              className="flex items-center gap-0.5 text-[11px] text-amber-200/80 hover:text-amber-200 transition"
+              title="将当前配色、线宽、光晕与底图样式保存至应用内预设"
+            >
+              <Plus className="w-3 h-3" />
+              <span>存为预设</span>
+            </button>
           </div>
+
+          {savingTheme && (
+            <div className="flex items-center gap-1.5">
+              <input
+                type="text"
+                autoFocus
+                value={themeNameDraft}
+                onChange={(e) => setThemeNameDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') submitNewTheme();
+                  if (e.key === 'Escape') setSavingTheme(false);
+                }}
+                placeholder="输入自定义风格名…"
+                className="flex-1 min-w-0 bg-zinc-950 border border-amber-300/50 rounded-md px-2 py-1 text-[11px] text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={submitNewTheme}
+                className="px-2.5 py-1 rounded-md bg-amber-300/20 hover:bg-amber-300/30 border border-amber-300/50 text-amber-100 text-[11px] transition shrink-0"
+              >
+                保存
+              </button>
+            </div>
+          )}
+
           <div className="grid grid-cols-2 gap-1.5">
             {THEME_PRESETS.map((theme) => {
               const active = styleConfig.themeId === theme.id;
@@ -258,6 +398,48 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                   </div>
                   <div className="text-[10px] text-zinc-500 truncate">{theme.subtitle}</div>
                 </button>
+              );
+            })}
+
+            {customThemes.map((ct) => {
+              const active = styleConfig.themeId === ct.id;
+              return (
+                <div
+                  key={ct.id}
+                  onClick={() => onChangeStyle({ ...ct.patch, themeId: ct.id })}
+                  className={`group relative text-left p-2 rounded-lg border cursor-pointer transition ${
+                    active
+                      ? 'bg-zinc-900 border-amber-300/70'
+                      : 'bg-zinc-950/60 border-zinc-800/80 hover:border-zinc-700'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onDeleteCustomTheme(ct.id);
+                    }}
+                    className="opacity-0 group-hover:opacity-100 absolute top-1 right-1 p-0.5 rounded bg-zinc-900/90 text-zinc-400 hover:text-red-300 transition"
+                    title="删除此自定义风格"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                  <div className="flex items-center gap-1.5 mb-1 pr-3">
+                    <span
+                      className="w-3 h-3 rounded-full border border-white/15 shrink-0"
+                      style={{ background: ct.patch.basemapLandColor ?? '#191919' }}
+                    />
+                    <span
+                      className="w-3 h-3 rounded-full shrink-0"
+                      style={{
+                        background: ct.patch.routeColor ?? '#F5EBC8',
+                        boxShadow: `0 0 6px ${ct.patch.routeGlowColor ?? '#F0A63E'}`,
+                      }}
+                    />
+                    <span className="text-xs font-medium text-zinc-100 truncate">{ct.name}</span>
+                  </div>
+                  <div className="text-[10px] text-amber-200/60 truncate">自定义预设</div>
+                </div>
               );
             })}
           </div>
@@ -447,29 +629,46 @@ export const RightPanel: React.FC<RightPanelProps> = ({
               );
             })}
 
-            {customFontLoaded && (
-              <button
-                onClick={() => onChangeStyle({ fontFamily: customFontLoaded })}
-                className={`w-full text-left px-2.5 py-2 rounded-lg border transition flex items-center justify-between gap-2 ${
-                  styleConfig.fontFamily === customFontLoaded
-                    ? 'bg-zinc-900 border-amber-300/70 text-zinc-100'
-                    : 'bg-zinc-950/70 border-zinc-800/80 text-zinc-300 hover:border-zinc-700'
-                }`}
-              >
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <span className="text-[10px] px-1.5 py-0.2 rounded bg-sky-400/20 text-sky-200">
-                    自定义
-                  </span>
-                  <span className="text-xs font-medium truncate">{customFontLoaded}</span>
-                </div>
-                <span
-                  className="text-sm text-amber-100/90 shrink-0"
-                  style={{ fontFamily: `"${customFontLoaded}", serif` }}
+            {customFonts.map((fontName) => {
+              const active = styleConfig.fontFamily === fontName;
+              return (
+                <div
+                  key={fontName}
+                  onClick={() => onChangeStyle({ fontFamily: fontName })}
+                  className={`group w-full text-left px-2.5 py-2 rounded-lg border cursor-pointer transition flex items-center justify-between gap-2 ${
+                    active
+                      ? 'bg-zinc-900 border-amber-300/70 text-zinc-100'
+                      : 'bg-zinc-950/70 border-zinc-800/80 text-zinc-300 hover:border-zinc-700'
+                  }`}
                 >
-                  Aa 旅
-                </span>
-              </button>
-            )}
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="text-[10px] px-1.5 py-0.2 rounded bg-sky-400/20 text-sky-200 shrink-0">
+                      自定义
+                    </span>
+                    <span className="text-xs font-medium truncate">{fontName}</span>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <span
+                      className="text-sm text-amber-100/90"
+                      style={{ fontFamily: `"${fontName}", serif` }}
+                    >
+                      Aa 旅
+                    </span>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onRemoveCustomFont(fontName);
+                      }}
+                      className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-zinc-800 text-zinc-500 hover:text-red-300 transition"
+                      title="移除此自定义字体"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
           </div>
 
           <div className="grid grid-cols-2 gap-3">
@@ -572,7 +771,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-3 gap-2">
+          <div className="grid grid-cols-2 gap-x-3 gap-y-2">
             <div className="space-y-1">
               <div className="flex justify-between text-[10px] text-zinc-400">
                 <span>路网</span>
@@ -615,6 +814,26 @@ export const RightPanel: React.FC<RightPanelProps> = ({
 
             <div className="space-y-1">
               <div className="flex justify-between text-[10px] text-zinc-400">
+                <span>海岸线</span>
+                <span className="font-mono text-zinc-200">
+                  {Math.round((styleConfig.basemapCoastlineOpacity ?? 0.45) * 100)}%
+                </span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.05}
+                value={styleConfig.basemapCoastlineOpacity ?? 0.45}
+                onChange={(e) =>
+                  onChangeStyle({ basemapCoastlineOpacity: parseFloat(e.target.value) })
+                }
+                className="w-full accent-sky-300"
+              />
+            </div>
+
+            <div className="space-y-1">
+              <div className="flex justify-between text-[10px] text-zinc-400">
                 <span>边界线</span>
                 <span className="font-mono text-zinc-200">
                   {Math.round(styleConfig.basemapBoundaryOpacity * 100)}%
@@ -632,6 +851,38 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                 className="w-full accent-amber-300"
               />
             </div>
+          </div>
+
+          {/* Basemap Land & Water color pickers */}
+          <div className="grid grid-cols-2 gap-2">
+            <label className="flex items-center justify-between bg-zinc-950 border border-zinc-800 rounded px-2 py-1 text-[10px] text-zinc-400">
+              <span>陆地底色</span>
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="color"
+                  value={styleConfig.basemapLandColor}
+                  onChange={(e) => onChangeStyle({ basemapLandColor: e.target.value })}
+                  className="w-4 h-4 bg-transparent border-0 cursor-pointer"
+                />
+                <span className="font-mono text-zinc-300 uppercase">
+                  {styleConfig.basemapLandColor.slice(1, 7)}
+                </span>
+              </div>
+            </label>
+            <label className="flex items-center justify-between bg-zinc-950 border border-zinc-800 rounded px-2 py-1 text-[10px] text-zinc-400">
+              <span>水体底色</span>
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="color"
+                  value={styleConfig.basemapWaterColor}
+                  onChange={(e) => onChangeStyle({ basemapWaterColor: e.target.value })}
+                  className="w-4 h-4 bg-transparent border-0 cursor-pointer"
+                />
+                <span className="font-mono text-zinc-300 uppercase">
+                  {styleConfig.basemapWaterColor.slice(1, 7)}
+                </span>
+              </div>
+            </label>
           </div>
 
           <div className="rounded-lg border border-zinc-800/80 bg-zinc-950/60 overflow-hidden">
@@ -691,7 +942,12 @@ export const RightPanel: React.FC<RightPanelProps> = ({
       {/* Sticky Export Footer */}
       <div className="p-3.5 border-t border-zinc-800/90 bg-[#0d0d10] space-y-2.5">
         <div className="flex items-center justify-between text-[11px] text-zinc-400">
-          <span>PNG 分辨率倍率</span>
+          <div className="flex items-center gap-1.5">
+            <span>PNG 倍率</span>
+            <span className="font-mono text-[10px] text-zinc-500">
+              {outW} × {outH}
+            </span>
+          </div>
           <div className="flex gap-1">
             {[2, 3, 4].map((s) => (
               <button
@@ -719,7 +975,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
           ) : (
             <Download className="w-4 h-4" />
           )}
-          <span>导出超清 PNG 成品图</span>
+          <span>{exportingPng ? '正在渲染高清底图…' : '导出超清 PNG 成品图'}</span>
         </button>
 
         <div className="space-y-1.5">
